@@ -2,6 +2,106 @@
 #include <plan.h>
 #include <table.h>
 
+// Uncomment the desired hash table implementation
+#define USE_STD_UNORDERED_MAP  
+// #define USE_ROBIN_HOOD
+// #define USE_HOPSCOTCH           
+// #define USE_CUCKOO   
+
+
+// ============================================================================
+// Robin Hood
+// ============================================================================
+#if defined(USE_ROBIN_HOOD)
+
+template <typename K, typename V>
+class RobinHoodHashTable {
+    // todo
+};
+
+template<typename K, typename V>
+using HashTable = RobinHoodHashTable<K, V>;
+
+#define HASH_INSERT(ht, key, value) do { \
+    if (auto* vec = (ht).find(key); vec == nullptr) { \
+        (ht).insert(key, std::vector<size_t>{value}); \
+    } else { \
+        vec->push_back(value); \
+    } \
+} while(0)
+
+#define HASH_FIND(ht, key) (ht).find(key)
+
+// ============================================================================
+// Hopscotch
+// ============================================================================
+#elif defined(USE_HOPSCOTCH)
+
+template <typename K, typename V>
+class HopscotchHashTable {
+    // todo
+};
+
+template<typename K, typename V>
+using HashTable = HopscotchHashTable<K, V>;
+
+#define HASH_INSERT(ht, key, value) do { \
+    if (auto* vec = (ht).find(key); vec == nullptr) { \
+        (ht).insert(key, std::vector<size_t>{value}); \
+    } else { \
+        vec->push_back(value); \
+    } \
+} while(0)
+
+#define HASH_FIND(ht, key) (ht).find(key)
+
+// ============================================================================
+// Cuckoo
+// ============================================================================
+#elif defined(USE_CUCKOO)
+
+template <typename K, typename V>
+class CuckooHashTable {
+    // todo
+};
+
+template<typename K, typename V>
+using HashTable = CuckooHashTable<K, V>;
+
+#define HASH_INSERT(ht, key, value) do { \
+    if (auto* vec = (ht).find(key); vec == nullptr) { \
+        (ht).insert(key, std::vector<size_t>{value}); \
+    } else { \
+        vec->push_back(value); \
+    } \
+} while(0)
+
+#define HASH_FIND(ht, key) (ht).find(key)
+
+// ============================================================================
+// Standard Library Hash Table
+// ============================================================================
+#else
+
+template<typename K, typename V>
+using HashTable = std::unordered_map<K, V>;
+
+#define HASH_INSERT(ht, key, value) do { \
+    if (auto itr = (ht).find(key); itr == (ht).end()) { \
+        (ht).emplace(key, std::vector<size_t>{value}); \
+    } else { \
+        itr->second.push_back(value); \
+    } \
+} while(0)
+
+#define HASH_FIND(ht, key) \
+    ([&]() -> std::vector<size_t>* { \
+        auto itr = (ht).find(key); \
+        return (itr != (ht).end()) ? &(itr->second) : nullptr; \
+    })()
+
+#endif
+
 namespace Contest {
 
 using ExecuteResult = std::vector<std::vector<Data>>;
@@ -19,18 +119,14 @@ struct JoinAlgorithm {
     template <class T>
     auto run() {
         namespace views = ranges::views;
-        std::unordered_map<T, std::vector<size_t>> hash_table;
+        HashTable<T, std::vector<size_t>> hash_table;
         if (build_left) {
             for (auto&& [idx, record]: left | views::enumerate) {
                 std::visit(
                     [&hash_table, idx = idx](const auto& key) {
                         using Tk = std::decay_t<decltype(key)>;
                         if constexpr (std::is_same_v<Tk, T>) {
-                            if (auto itr = hash_table.find(key); itr == hash_table.end()) {
-                                hash_table.emplace(key, std::vector<size_t>(1, idx));
-                            } else {
-                                itr->second.push_back(idx);
-                            }
+                            HASH_INSERT(hash_table, key, idx);
                         } else if constexpr (not std::is_same_v<Tk, std::monostate>) {
                             throw std::runtime_error("wrong type of field");
                         }
@@ -42,8 +138,8 @@ struct JoinAlgorithm {
                     [&](const auto& key) {
                         using Tk = std::decay_t<decltype(key)>;
                         if constexpr (std::is_same_v<Tk, T>) {
-                            if (auto itr = hash_table.find(key); itr != hash_table.end()) {
-                                for (auto left_idx: itr->second) {
+                            if (auto* vec = HASH_FIND(hash_table, key); vec != nullptr) {
+                                for (auto left_idx: *vec) {
                                     auto&             left_record = left[left_idx];
                                     std::vector<Data> new_record;
                                     new_record.reserve(output_attrs.size());
@@ -70,11 +166,7 @@ struct JoinAlgorithm {
                     [&hash_table, idx = idx](const auto& key) {
                         using Tk = std::decay_t<decltype(key)>;
                         if constexpr (std::is_same_v<Tk, T>) {
-                            if (auto itr = hash_table.find(key); itr == hash_table.end()) {
-                                hash_table.emplace(key, std::vector<size_t>(1, idx));
-                            } else {
-                                itr->second.push_back(idx);
-                            }
+                            HASH_INSERT(hash_table, key, idx);
                         } else if constexpr (not std::is_same_v<Tk, std::monostate>) {
                             throw std::runtime_error("wrong type of field");
                         }
@@ -86,8 +178,8 @@ struct JoinAlgorithm {
                     [&](const auto& key) {
                         using Tk = std::decay_t<decltype(key)>;
                         if constexpr (std::is_same_v<Tk, T>) {
-                            if (auto itr = hash_table.find(key); itr != hash_table.end()) {
-                                for (auto right_idx: itr->second) {
+                            if (auto* vec = HASH_FIND(hash_table, key); vec != nullptr) {
+                                for (auto right_idx: *vec) {
                                     auto&             right_record = right[right_idx];
                                     std::vector<Data> new_record;
                                     new_record.reserve(output_attrs.size());
