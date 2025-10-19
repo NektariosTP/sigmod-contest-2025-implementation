@@ -4,10 +4,10 @@
 #include <cuckoo_hash_table.h>
 
 // Uncomment the desired hash table implementation
-//#define USE_STD_UNORDERED_MAP  
-// #define USE_ROBIN_HOOD
+// #define USE_STD_UNORDERED_MAP  
+#define USE_ROBIN_HOOD
 // #define USE_HOPSCOTCH           
- #define USE_CUCKOO   
+#define USE_CUCKOO   
 
 
 // ============================================================================
@@ -17,7 +17,33 @@
 
 template <typename K, typename V>
 class RobinHoodHashTable {
-    // todo
+    private:
+        struct RobinHoodEntry {
+            K key;
+            V value;
+            size_t PSL = 0;
+            bool occupied = false;
+        };
+
+        std::vector<RobinHoodEntry> table;
+    public:
+        void insert(const K& key, V value) {
+            // Declare RobinHoodEntry with given key, value pair.
+            // Find which bucket "key" should ideally be in.
+            // Start scan from said bucket.
+            // If empty bucket is encountered, place "key".
+            //   Otherwise, compare PSL of "key" to be placed and pre-existing key.
+            //     If "key" to be placed PSL's greater, than swap the keys.
+            //       Continue process for the key that was replaced.
+            //     Else if "key" to be placed PSL's smaller, move on with the scan to the next bucket. Also, increment PSL of "key".
+        }
+
+        V* find(const K& key) {
+            // Find which bucket "key" should be in.
+            // Start scan from said bucket.
+            // Continue scanning until either an empty bucket is encountered or the "key" is found.
+            // Improvement: Early stopping if PSL of scan index if greater than current key PSL.
+        }
 };
 
 template<typename K, typename V>
