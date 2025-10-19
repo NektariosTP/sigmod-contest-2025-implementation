@@ -27,22 +27,71 @@ class RobinHoodHashTable {
 
         std::vector<RobinHoodEntry> table;
     public:
+        // Constructor
+        RobinHoodHashTable(size_t initial_size = 100) {
+            table.resize(initial_size);
+        }
+
         void insert(const K& key, V value) {
             // Declare RobinHoodEntry with given key, value pair.
+            RobinHoodEntry entry = {key, value, 0, false};
+
             // Find which bucket "key" should ideally be in.
+            size_t index = std::hash<K>{}(key) % table.size();
+            
             // Start scan from said bucket.
-            // If empty bucket is encountered, place "key".
-            //   Otherwise, compare PSL of "key" to be placed and pre-existing key.
-            //     If "key" to be placed PSL's greater, than swap the keys.
-            //       Continue process for the key that was replaced.
-            //     Else if "key" to be placed PSL's smaller, move on with the scan to the next bucket. Also, increment PSL of "key".
+            while (true) {
+
+                // If empty bucket is encountered, place "key".
+                if (!table[index].occupied) {
+                    entry.occupied = true;
+                    table[index] = entry;
+
+                    return;
+                }
+                // Otherwise, compare PSL of "key" to be placed and pre-existing key.
+                else {
+                    
+                    // If "key" to be placed PSL's greater, than swap the keys.
+                    if (entry.PSL > table[index].PSL) {
+                        std::swap(entry, table[index]);
+                    } 
+                    
+                    // Else if "key" to be placed PSL's equal or smaller, continue scanning.
+                    // Use of modulo in order to continue search from the first bucket if the last one is checked.
+                    index = (index + 1) % table.size();
+
+                    // Also, increment PSL of "key".
+                    entry.PSL += 1;
+                }
+            }
         }
 
         V* find(const K& key) {
+            size_t current_PSL = 0;
+
             // Find which bucket "key" should be in.
+            size_t index = std::hash<K>{}(key) % table.size();
+
             // Start scan from said bucket.
-            // Continue scanning until either an empty bucket is encountered or the "key" is found.
-            // Improvement: Early stopping if PSL of scan index if greater than current key PSL.
+            while (true) {
+                
+                //  If empty bucket is encountered return nullptr.
+                // Improvement: Early stopping if PSL of scan index if greater than current key PSL.
+                if (!table[index].occupied || current_PSL > table[index].PSL) {
+                    return nullptr;
+                }
+
+                // If the "key" is found return address of value.
+                if (table[index].key == key) {
+                    return &table[index].value;
+                }
+
+                // Otherwise continue scanning.
+                // Use of modulo in order to continue search from the first bucket if the last one is checked.
+                index = (index + 1) % table.size();
+                current_PSL += 1;
+            }
         }
 };
 
