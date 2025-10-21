@@ -26,45 +26,79 @@ class RobinHoodHashTable {
         };
 
         std::vector<RobinHoodEntry> table;
-    public:
-        // Constructor
-        RobinHoodHashTable(size_t initial_size = 100) {
-            table.resize(initial_size);
-        }
+        size_t entry_count = 0;
+        double max_load_factor = 0.5;
 
-        void insert(const K& key, V value) {
-            // Declare RobinHoodEntry with given key, value pair.
-            RobinHoodEntry entry = {key, value, 0, false};
+        // Overloading insert() to be used in case of rehashing so that it can accept a RobinHoodEntry as parameter
+        // Deals with the fact that every entry is re-declared otherwise (inefficient)
+        void insert(RobinHoodEntry entry_to_insert) {
+            entry_to_insert.PSL = 0;
 
             // Find which bucket "key" should ideally be in.
-            size_t index = std::hash<K>{}(key) % table.size();
-            
+            size_t index = std::hash<K>{}(entry_to_insert.key) % table.size();
+
             // Start scan from said bucket.
             while (true) {
 
                 // If empty bucket is encountered, place "key".
                 if (!table[index].occupied) {
-                    entry.occupied = true;
-                    table[index] = entry;
-
+                    entry_count += 1;
+                    entry_to_insert.occupied = true;
+                    table[index] = std::move(entry_to_insert);
                     return;
                 }
-                // Otherwise, compare PSL of "key" to be placed and pre-existing key.
-                else {
-                    
-                    // If "key" to be placed PSL's greater, than swap the keys.
-                    if (entry.PSL > table[index].PSL) {
-                        std::swap(entry, table[index]);
-                    } 
-                    
-                    // Else if "key" to be placed PSL's equal or smaller, continue scanning.
-                    // Use of modulo in order to continue search from the first bucket if the last one is checked.
-                    index = (index + 1) % table.size();
 
-                    // Also, increment PSL of "key".
-                    entry.PSL += 1;
+                // Otherwise, compare PSL of "key" to be placed with PSL of pre-existing key.  
+                // If "key" to be placed PSL's greater, than swap the keys.
+                if (entry_to_insert.PSL > table[index].PSL) {
+                    std::swap(entry_to_insert, table[index]);
+                } 
+                
+                // Else if "key" to be placed PSL's equal or smaller, continue scanning.
+                // Use of modulo in order to continue search from the first bucket if the last one is checked.
+                index = (index + 1) % table.size();
+
+                // Also, increment PSL of "key".
+                entry_to_insert.PSL += 1;
+            }
+        }
+
+        void check_rehash() {
+            if (entry_count + 1 > max_load_factor * table.size()) {
+
+                size_t old_size = table.size();
+                std::vector<RobinHoodEntry> old_table = std::move(table);
+
+                // Double table size.
+                table.resize(2 * old_size);
+                
+                entry_count = 0;
+
+                // Iterate through every occupied bucket from the old table.
+                for (auto& entry_from_old_table : old_table) {
+                    if (entry_from_old_table.occupied) {
+                        
+                        // Overload of insert() is necessary to be used in case of rehashing so that it can accept a RobinHoodEntry as parameter.
+                        // Deals with the fact that every entry is re-declared (inefficient) and increments entry_count (incorrect).
+                        insert(std::move(entry_from_old_table));
+                    }
                 }
             }
+        }
+    public:
+        // Constructor (Using prime number because it's supposed to be more efficient :P)
+        RobinHoodHashTable(size_t initial_size = 1024) {
+            table.resize(std::max(initial_size, (size_t)2));
+        }
+
+        void insert(const K& key, V value) {
+            check_rehash();
+
+            // Declare RobinHoodEntry with given key, value pair.
+            RobinHoodEntry entry = {key, value, 0, false};
+
+            // Call the overloadead insert
+            insert(std::move(entry));
         }
 
         V* find(const K& key) {
@@ -77,8 +111,7 @@ class RobinHoodHashTable {
             while (true) {
                 
                 //  If empty bucket is encountered return nullptr.
-                // Improvement: Early stopping if PSL of scan index if greater than current key PSL.
-                if (!table[index].occupied || current_PSL > table[index].PSL) {
+                if (!table[index].occupied) {
                     return nullptr;
                 }
 
