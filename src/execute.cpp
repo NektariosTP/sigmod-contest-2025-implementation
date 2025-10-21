@@ -3,10 +3,10 @@
 #include <table.h>
 
 // Uncomment the desired hash table implementation
-#define USE_STD_UNORDERED_MAP  
+//#define USE_STD_UNORDERED_MAP  
 // #define USE_ROBIN_HOOD
 // #define USE_HOPSCOTCH           
-// #define USE_CUCKOO   
+ #define USE_CUCKOO   
 
 
 // ============================================================================
@@ -62,7 +62,74 @@ using HashTable = HopscotchHashTable<K, V>;
 
 template <typename K, typename V>
 class CuckooHashTable {
-    // todo
+    private:
+        struct CuckooEntry {
+            K key;
+            V value;
+            bool occupied = false;
+        };
+        std::vector<CuckooEntry> table1;
+        std::vector<CuckooEntry> table2;
+
+        size_t hash1(const K& key) const {
+            return std::hash<K>{}(key) % table1.size();
+        }
+
+        size_t hash2(const K& key) const {
+            // Using different seed
+            return (std::hash<K>{}(key) * 2654435761u) % table2.size();
+        }
+    public:
+        CuckooHashTable(size_t size = 1024) : table1(size), table2(size) {}
+
+        void insert(const K& key, const V& value) {
+            if (find(key) != nullptr) {
+                return; // Key already exists
+            }
+            K curr_key = key;
+            V curr_value = value;
+            size_t table_idx = 1;
+
+            const size_t MAX_KICKS = 100; // Number of kicks before rehashing
+
+            for (size_t i = 0; i < MAX_KICKS; ++i) {
+                if (table_idx == 1) {
+                    size_t idx = hash1(curr_key);
+                    if (!table1[idx].occupied) {
+                        table1[idx] = {curr_key, curr_value, true};
+                        return;
+                    } else {
+                        std::swap(curr_key, table1[idx].key);
+                        std::swap(curr_value, table1[idx].value);
+                        table_idx = 2;
+                    }
+                } else {
+                    size_t idx = hash2(curr_key);
+                    if (!table2[idx].occupied) {
+                        table2[idx] = {curr_key, curr_value, true};
+                        return;
+                    } else {
+                        std::swap(curr_key, table2[idx].key);
+                        std::swap(curr_value, table2[idx].value);
+                        table_idx = 1;
+                    }
+                }
+            }
+            rehash();
+            insert(curr_key, curr_value);
+        }
+
+        V* find(const K& key) {
+            size_t idx1 = hash1(key);
+            if (table1[idx1].occupied && table1[idx1].key == key) {
+                return &table1[idx1].value;
+            }
+            size_t idx2 = hash2(key);
+            if (table2[idx2].occupied && table2[idx2].key == key) {
+                return &table2[idx2].value;
+            }
+            return nullptr;
+        }
 };
 
 template<typename K, typename V>
