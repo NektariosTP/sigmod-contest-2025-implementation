@@ -1,24 +1,20 @@
 #include <hardware.h>
 #include <plan.h>
 #include <table.h>
+#include <robin_hood_hash_table.h>
 #include <cuckoo_hash_table.h>
 
 // Uncomment the desired hash table implementation
-//#define USE_STD_UNORDERED_MAP  
-// #define USE_ROBIN_HOOD
+// #define USE_STD_UNORDERED_MAP  
+#define USE_ROBIN_HOOD
 // #define USE_HOPSCOTCH           
- #define USE_CUCKOO   
+// #define USE_CUCKOO   
 
 
 // ============================================================================
 // Robin Hood
 // ============================================================================
 #if defined(USE_ROBIN_HOOD)
-
-template <typename K, typename V>
-class RobinHoodHashTable {
-    // todo
-};
 
 template<typename K, typename V>
 using HashTable = RobinHoodHashTable<K, V>;
