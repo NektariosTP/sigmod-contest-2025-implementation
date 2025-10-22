@@ -5,61 +5,42 @@
 #include <cuckoo_hash_table.h>
 
 // Uncomment the desired hash table implementation
-// #define USE_STD_UNORDERED_MAP  
-#define USE_ROBIN_HOOD
+#define USE_STD_UNORDERED_MAP  
+// define USE_ROBIN_HOOD
 // #define USE_HOPSCOTCH           
 // #define USE_CUCKOO   
 
-
 // ============================================================================
-// Robin Hood
+// Hash Table Selection
 // ============================================================================
 #if defined(USE_ROBIN_HOOD)
 
 template<typename K, typename V>
 using HashTable = RobinHoodHashTable<K, V>;
 
-#define HASH_INSERT(ht, key, value) do { \
-    if (auto* vec = (ht).find(key); vec == nullptr) { \
-        (ht).insert(key, std::vector<size_t>{value}); \
-    } else { \
-        vec->push_back(value); \
-    } \
-} while(0)
-
-#define HASH_FIND(ht, key) (ht).find(key)
-
-// ============================================================================
-// Hopscotch
-// ============================================================================
 #elif defined(USE_HOPSCOTCH)
-
-template <typename K, typename V>
-class HopscotchHashTable {
-    // todo
-};
 
 template<typename K, typename V>
 using HashTable = HopscotchHashTable<K, V>;
 
-#define HASH_INSERT(ht, key, value) do { \
-    if (auto* vec = (ht).find(key); vec == nullptr) { \
-        (ht).insert(key, std::vector<size_t>{value}); \
-    } else { \
-        vec->push_back(value); \
-    } \
-} while(0)
-
-#define HASH_FIND(ht, key) (ht).find(key)
-
-// ============================================================================
-// Cuckoo
-// ============================================================================
 #elif defined(USE_CUCKOO)
 
 template<typename K, typename V>
 using HashTable = CuckooHashTable<K, V>;
 
+#else
+
+template<typename K, typename V>
+using HashTable = std::unordered_map<K, V>;
+
+#endif
+
+// ============================================================================
+// Insert/Find Macros
+// ============================================================================
+#if defined(USE_ROBIN_HOOD) || defined(USE_HOPSCOTCH) || defined(USE_CUCKOO)
+
+// Custom hash tables use pointer-based interface
 #define HASH_INSERT(ht, key, value) do { \
     if (auto* vec = (ht).find(key); vec == nullptr) { \
         (ht).insert(key, std::vector<size_t>{value}); \
@@ -70,14 +51,9 @@ using HashTable = CuckooHashTable<K, V>;
 
 #define HASH_FIND(ht, key) (ht).find(key)
 
-// ============================================================================
-// Standard Library Hash Table
-// ============================================================================
 #else
 
-template<typename K, typename V>
-using HashTable = std::unordered_map<K, V>;
-
+// Standard Library Hash Table
 #define HASH_INSERT(ht, key, value) do { \
     if (auto itr = (ht).find(key); itr == (ht).end()) { \
         (ht).emplace(key, std::vector<size_t>{value}); \
