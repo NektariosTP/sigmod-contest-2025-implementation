@@ -6,9 +6,9 @@
 
 // Uncomment the desired hash table implementation
 // #define USE_STD_UNORDERED_MAP  
-#define USE_ROBIN_HOOD
-// #define USE_HOPSCOTCH           
-// #define USE_CUCKOO   
+// #define USE_ROBIN_HOOD
+#define USE_HOPSCOTCH
+// #define USE_CUCKOO
 
 
 // ============================================================================
@@ -33,11 +33,6 @@ using HashTable = RobinHoodHashTable<K, V>;
 // Hopscotch
 // ============================================================================
 #elif defined(USE_HOPSCOTCH)
-
-template <typename K, typename V>
-class HopscotchHashTable {
-    // todo
-};
 
 template<typename K, typename V>
 using HashTable = HopscotchHashTable<K, V>;
