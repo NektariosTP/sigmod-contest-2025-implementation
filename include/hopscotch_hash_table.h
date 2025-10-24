@@ -4,6 +4,9 @@
 #include <functional>
 #include <utility>
 
+// Isolates the N-th bit of X
+#define BITVALUE(X, N) (((X) >> (N)) & 0x1)
+
 template <typename K, typename V>
 class HopscotchHashTable {
     private:
@@ -34,15 +37,30 @@ class HopscotchHashTable {
             // While j - i mod n >= H:
             //  Scan the H - 1 buckets before j for a bucket y, whose hash value k is at most a distance of H - 1 from j or j - k mod n < H. Easier with hop-information bitmap.
             //  If no such y exists, rehash.
-            //  Move y to j, thus forming an empty spot closer to i
+            //  Move y to j, thus forming an empty spot closer to i.
             //  j should now be given the value of the empty spot from y.
             //  Repeat.
             // Save x to spot from final j.
         }
 
         V* find(const K& key) {
-            // Only search within key's neighbourhood
-            // Use hop-information bitmap for efficiency
-            // If not found return nullptr
+            // Find which bucket "key" should ideally be in.
+            size_t index = std::hash<K>{}(key) % table.size();
+
+            // Scan through the neighbourhood using H.
+            for (int i = 0; i < H; i++) {
+                
+                // Only check bits that have been set in the starting bucket's bitmap
+                if (BITVALUE(table[index].hop_info, i)) {
+
+                    // Check the potential match
+                    if (table[index + i].key == key) {
+                        return &table[index + 1].value;
+                    }
+                }
+            }
+
+            // If not found return nullptr.
+            return nullptr;
         }
 };
