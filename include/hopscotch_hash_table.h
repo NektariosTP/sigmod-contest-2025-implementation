@@ -15,13 +15,27 @@ class HopscotchHashTable {
             V value;
             // hop-information bitmap - 32 bit integer for H = 32
             unsigned int hop_info = 0;
+            bool occupied = false;  // Track if bucket is in use
         };
 
         std::vector<HopscotchEntry> table;
         static const int H = 32;
+        size_t entry_count = 0;
+        double max_load_factor = 0.9;
         
         void rehash() {
-            // todo
+            // Double table size.
+            size_t old_size = table.size();
+            std::vector<HopscotchEntry> old_table = std::move(table);
+            table.assign(2 * old_size, HopscotchEntry());
+            entry_count = 0;
+
+            // Reinsert all occupied entries
+            for (auto& entry : old_table) {
+                if (entry.occupied) {
+                    insert(entry.key, std::move(entry.value));
+                }
+            }
         }
 
     public:
@@ -31,16 +45,98 @@ class HopscotchHashTable {
         }
 
         void insert(const K& key, V value) {
+            // Check if key already exists (need for unit tests because we do not use macro)
+            if (find(key) != nullptr) {
+                return;
+            }
+            
+            // Check if we need to rehash
+            if (entry_count + 1 > max_load_factor * table.size()) {
+                rehash();
+            }
+            
             // Calculate hash value i.
-            // if the hop-information bitmap shows that H entries belonging to i already exist, the table if full.
-            // Starting from position i linearly scan for empty bucket j. If no empty bucket exists, the table if full.
-            // While j - i mod n >= H:
-            //  Scan the H - 1 buckets before j for a bucket y, whose hash value k is at most a distance of H - 1 from j or j - k mod n < H. Easier with hop-information bitmap.
-            //  If no such y exists, rehash.
-            //  Move y to j, thus forming an empty spot closer to i.
-            //  j should now be given the value of the empty spot from y.
-            //  Repeat.
-            // Save x to spot from final j.
+            size_t i = std::hash<K>{}(key) % table.size();
+            
+            // Check if the hop-information bitmap shows that H entries belonging to i already exist
+            // If all H bits are set, the neighborhood is full
+            if (__builtin_popcount(table[i].hop_info) >= H) {
+                rehash();
+                return insert(key, value);
+            }
+            
+            // Starting from position i, scan for empty bucket j
+            size_t j = i;
+            while (j < table.size() && table[j].occupied) {
+                j++;
+            }
+            
+            // If no empty bucket exists, the table is full
+            if (j >= table.size()) {
+                rehash();
+                return insert(key, value);
+            }
+            
+            // While j - i mod n >= H (j is too far from i)
+            while ((j - i) % table.size() >= H) {
+                // Scan the H - 1 buckets before j for a bucket y that we can move to j
+                // We need to find a bucket Y such that:
+                // - Y is occupied
+                // - The hash value k of the element at Y can reach j (j - k < H)
+                bool found = false;
+                size_t y = 0;
+                
+                // Check positions from j-(H-1) to j-1
+                for (size_t dist = 1; dist < H; dist++) {
+                    size_t candidate = (j - dist + table.size()) % table.size();
+                    
+                    if (table[candidate].occupied) {
+                        // Get the original hash position of this element
+                        size_t k = std::hash<K>{}(table[candidate].key) % table.size();
+                        
+                        // Check if moving this element to j would still be within its neighborhood
+                        size_t dist_from_hash = (j - k + table.size()) % table.size();
+                        if (dist_from_hash < H) {
+                            y = candidate;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                
+                // If no such y exists, rehash
+                if (!found) {
+                    rehash();
+                    return insert(key, value);
+                }
+                
+                // Get the hash position of the element at y before we move it
+                size_t y_hash = std::hash<K>{}(table[y].key) % table.size();
+                
+                // Move entry from y to j
+                table[j] = table[y];
+                
+                // Update hop_info bitmap at the hash location
+                table[y_hash].hop_info &= ~(1U << ((y - y_hash + table.size()) % table.size())); // Clear old bit
+                table[y_hash].hop_info |= (1U << ((j - y_hash + table.size()) % table.size()));  // Set new bit
+                
+                // Clear the old bucket
+                table[y].occupied = false;
+                table[y].hop_info = 0;
+                
+                // j should now point to the newly emptied spot
+                j = y;
+            }
+            
+            // Save key-value pair to bucket j
+            table[j].key = key;
+            table[j].value = value;
+            table[j].occupied = true;
+            table[j].hop_info = 0; // This bucket doesn't own a neighborhood
+            
+            // Update the hop_info bitmap at position i
+            table[i].hop_info |= (1U << (j - i));
+            entry_count++;
         }
 
         V* find(const K& key) {
@@ -54,8 +150,8 @@ class HopscotchHashTable {
                 if (BITVALUE(table[index].hop_info, i)) {
 
                     // Check the potential match
-                    if (table[index + i].key == key) {
-                        return &table[index + 1].value;
+                    if (table[(index + i) % table.size()].key == key) {
+                        return &table[(index + i) % table.size()].value;
                     }
                 }
             }
