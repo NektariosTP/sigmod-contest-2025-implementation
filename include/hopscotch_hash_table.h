@@ -113,16 +113,17 @@ class HopscotchHashTable {
                 // Get the hash position of the element at y before we move it
                 size_t y_hash = std::hash<K>{}(table[y].key) % table.size();
                 
-                // Move entry from y to j
-                table[j] = table[y];
-                
+                // Move entry from y to j (but don't copy hop_info)
+                table[j].key = table[y].key;
+                table[j].value = std::move(table[y].value);
+                table[j].occupied = true;
+
                 // Update hop_info bitmap at the hash location
                 table[y_hash].hop_info &= ~(1U << ((y - y_hash + table.size()) % table.size())); // Clear old bit
                 table[y_hash].hop_info |= (1U << ((j - y_hash + table.size()) % table.size()));  // Set new bit
                 
-                // Clear the old bucket
+                // Clear the old bucket (but preserve its hop_info since it might be a home bucket)
                 table[y].occupied = false;
-                table[y].hop_info = 0;
                 
                 // j should now point to the newly emptied spot
                 j = y;
@@ -130,11 +131,10 @@ class HopscotchHashTable {
             
             // Save key-value pair to bucket j
             table[j].key = key;
-            table[j].value = value;
+            table[j].value = std::move(value);
             table[j].occupied = true;
-            table[j].hop_info = 0; // This bucket doesn't own a neighborhood
             
-            // Update the hop_info bitmap at position i
+            // Update the hop_info bitmap at position i (the home bucket for this key)
             table[i].hop_info |= (1U << (j - i));
             entry_count++;
         }
