@@ -2,13 +2,15 @@
 #include <plan.h>
 #include <table.h>
 #include <robin_hood_hash_table.h>
+#include <hopscotch_hash_table.h>
 #include <cuckoo_hash_table.h>
 
 // Uncomment the desired hash table implementation
-#define USE_STD_UNORDERED_MAP  
-// define USE_ROBIN_HOOD
-// #define USE_HOPSCOTCH           
-// #define USE_CUCKOO   
+// #define USE_STD_UNORDERED_MAP  
+// #define USE_ROBIN_HOOD
+#define USE_HOPSCOTCH
+// #define USE_CUCKOO
+
 
 // ============================================================================
 // Hash Table Selection
