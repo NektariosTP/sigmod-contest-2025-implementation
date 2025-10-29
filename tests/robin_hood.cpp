@@ -30,11 +30,11 @@ TEST_CASE("RobinHoodHashTable - Find non-existent key", "[robin_hood]") {
     REQUIRE(table.find(999) == nullptr);
 }
 
-TEST_CASE("RobinHoodHashTable - Duplicate key insertion (should not override)", "[robin_hood]") {
+TEST_CASE("RobinHoodHashTable - Duplicate key insertion (should be ignored)", "[robin_hood]") {
     RobinHoodHashTable<int, int> table(16);
     
     table.insert(1, 100);
-    table.insert(1, 200);  // Should not insert
+    table.insert(1, 200);  // Duplicate key - insert is ignored
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(*table.find(1) == 100);  // Original value preserved
@@ -52,21 +52,6 @@ TEST_CASE("RobinHoodHashTable - String keys and values", "[robin_hood]") {
     REQUIRE(*table.find("foo") == "bar");
     REQUIRE(*table.find("test") == "value");
     REQUIRE(table.find("notfound") == nullptr);
-}
-
-TEST_CASE("RobinHoodHashTable - Large number of insertions (triggers rehash)", "[robin_hood]") {
-    RobinHoodHashTable<int, int> table(8);  // Small initial size
-    
-    // Insert many elements to trigger rehashing
-    for (int i = 0; i < 100; ++i) {
-        table.insert(i, i * 10);
-    }
-    
-    // Verify all elements are still accessible
-    for (int i = 0; i < 100; ++i) {
-        REQUIRE(table.find(i) != nullptr);
-        REQUIRE(*table.find(i) == i * 10);
-    }
 }
 
 TEST_CASE("RobinHoodHashTable - Vector values (simulating join use case)", "[robin_hood]") {
@@ -94,22 +79,6 @@ TEST_CASE("RobinHoodHashTable - Vector values (simulating join use case)", "[rob
     REQUIRE((*table.find(2))[0] == 30);
 }
 
-TEST_CASE("RobinHoodHashTable - Collision handling and probing", "[robin_hood]") {
-    RobinHoodHashTable<int, int> table(16);
-    
-    // Insert multiple elements that might collide
-    for (int i = 0; i < 50; ++i) {
-        table.insert(i, i * 2);
-    }
-    
-    // Verify all can be found
-    for (int i = 0; i < 50; ++i) {
-        auto* val = table.find(i);
-        REQUIRE(val != nullptr);
-        REQUIRE(*val == i * 2);
-    }
-}
-
 TEST_CASE("RobinHoodHashTable - Different data types (int64_t)", "[robin_hood]") {
     RobinHoodHashTable<int64_t, double> table(16);
     
@@ -121,25 +90,27 @@ TEST_CASE("RobinHoodHashTable - Different data types (int64_t)", "[robin_hood]")
     REQUIRE(*table.find(2000000000000L) == 2.71);
 }
 
+TEST_CASE("RobinHoodHashTable - Edge case keys", "[robin_hood]") {
+    RobinHoodHashTable<int, int> table(16);
+    
+    // Test zero, negative, and extreme values
+    table.insert(0, 42);
+    table.insert(-1, 100);
+    table.insert(-999, 300);
+    
+    REQUIRE(table.find(0) != nullptr);
+    REQUIRE(*table.find(0) == 42);
+    REQUIRE(table.find(-1) != nullptr);
+    REQUIRE(*table.find(-1) == 100);
+    REQUIRE(table.find(-999) != nullptr);
+    REQUIRE(*table.find(-999) == 300);
+}
+
 TEST_CASE("RobinHoodHashTable - Empty table operations", "[robin_hood]") {
     RobinHoodHashTable<int, int> table(16);
     
     REQUIRE(table.find(1) == nullptr);
     REQUIRE(table.find(0) == nullptr);
-}
-
-TEST_CASE("RobinHoodHashTable - Sequential insertions and lookups", "[robin_hood]") {
-    RobinHoodHashTable<int, std::string> table(32);
-    
-    for (int i = 0; i < 20; ++i) {
-        table.insert(i, "value_" + std::to_string(i));
-    }
-    
-    for (int i = 0; i < 20; ++i) {
-        auto* val = table.find(i);
-        REQUIRE(val != nullptr);
-        REQUIRE(*val == "value_" + std::to_string(i));
-    }
 }
 
 TEST_CASE("RobinHoodHashTable - Stress test with many rehashes", "[robin_hood]") {
@@ -175,24 +146,93 @@ TEST_CASE("RobinHoodHashTable - Mixed types with vector of indices", "[robin_hoo
     REQUIRE((*table.find("key1"))[2] == 10);
 }
 
-TEST_CASE("RobinHoodHashTable - Negative keys", "[robin_hood]") {
-    RobinHoodHashTable<int, int> table(16);
+// ==================== ROBIN HOOD-SPECIFIC TESTS ====================
+
+TEST_CASE("RobinHoodHashTable - PSL minimization with collisions", "[robin_hood]") {
+    RobinHoodHashTable<int, int> table(32);
     
-    table.insert(-1, 100);
-    table.insert(-100, 200);
-    table.insert(-999, 300);
+    // Insert keys that all hash to same position to maximize PSL impact
+    // Multiples of table size will hash to position 0
+    std::vector<int> colliding_keys;
+    for (int i = 0; i < 20; ++i) {
+        colliding_keys.push_back(i * 32);
+    }
     
-    REQUIRE(table.find(-1) != nullptr);
-    REQUIRE(*table.find(-1) == 100);
-    REQUIRE(*table.find(-100) == 200);
-    REQUIRE(*table.find(-999) == 300);
+    // Insert all colliding keys - Robin Hood should swap to minimize PSL variance
+    for (int key : colliding_keys) {
+        table.insert(key, key * 10);
+    }
+    
+    // Despite all keys having same ideal position, Robin Hood's PSL swapping
+    // should keep them findable and reasonably distributed
+    for (int key : colliding_keys) {
+        auto* val = table.find(key);
+        REQUIRE(val != nullptr);
+        REQUIRE(*val == key * 10);
+    }
 }
 
-TEST_CASE("RobinHoodHashTable - Zero key", "[robin_hood]") {
+TEST_CASE("RobinHoodHashTable - Rich-helps-poor swapping", "[robin_hood]") {
     RobinHoodHashTable<int, int> table(16);
     
-    table.insert(0, 42);
+    // Insert keys that hash to same position to trigger swapping
+    // Elements with higher PSL should displace those with lower PSL
+    std::vector<int> keys = {0, 16, 32, 48};  // These may collide
     
-    REQUIRE(table.find(0) != nullptr);
-    REQUIRE(*table.find(0) == 42);
+    for (int key : keys) {
+        table.insert(key, key);
+    }
+    
+    // Despite swapping, all should be findable
+    for (int key : keys) {
+        auto* val = table.find(key);
+        REQUIRE(val != nullptr);
+        REQUIRE(*val == key);
+    }
+}
+
+TEST_CASE("RobinHoodHashTable - PSL early termination in find", "[robin_hood]") {
+    RobinHoodHashTable<int, int> table(64);
+    
+    // Insert some elements
+    for (int i = 0; i < 30; ++i) {
+        table.insert(i, i * 2);
+    }
+    
+    // Search for non-existent keys should terminate early via PSL check
+    REQUIRE(table.find(1000) == nullptr);
+    REQUIRE(table.find(2000) == nullptr);
+    REQUIRE(table.find(-500) == nullptr);
+    
+    // Existing keys should still be found
+    for (int i = 0; i < 30; ++i) {
+        REQUIRE(table.find(i) != nullptr);
+    }
+}
+
+TEST_CASE("RobinHoodHashTable - Load factor 0.5 threshold", "[robin_hood]") {
+    RobinHoodHashTable<int, int> table(100);
+    
+    // Fill to just below max_load_factor (0.5)
+    // 100 * 0.5 = 50, so insert 48 elements
+    for (int i = 0; i < 48; ++i) {
+        table.insert(i, i * 5);
+    }
+    
+    // Should work fine below threshold
+    for (int i = 0; i < 48; ++i) {
+        REQUIRE(table.find(i) != nullptr);
+        REQUIRE(*table.find(i) == i * 5);
+    }
+    
+    // Adding more should trigger rehash
+    for (int i = 48; i < 80; ++i) {
+        table.insert(i, i * 5);
+    }
+    
+    // All should still be findable after rehash
+    for (int i = 0; i < 80; ++i) {
+        REQUIRE(table.find(i) != nullptr);
+        REQUIRE(*table.find(i) == i * 5);
+    }
 }
