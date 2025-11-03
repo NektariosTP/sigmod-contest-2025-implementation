@@ -1,5 +1,19 @@
 [![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/gjaw_qSU)
 
+# Project Part 1
+
+Eftihis Drakakis - 1115202200042
+
+- Cuckoo
+- Hopscotch
+- Unit Tests
+
+Nektarios Tsimpourakis Pavlakos - 1115202200196
+
+- Robin Hood
+- PDF
+- Unit Tests
+
 # SIGMOD Contest 2025
 
 ## Task
@@ -193,19 +207,3 @@ cmake --build build -- -j $(nproc) fast
 ```
 
 Code is compiled with Clang 18.
-
-// ============================================================================
-// Project Part 1
-// ============================================================================
-
-Eftihis Drakakis - 1115202200042
-
-- Cuckoo
-- Hopscotch
-- Unit Tests
-
-Nektarios Tsimpourakis Pavlakos - 1115202200196
-
-- Robin Hood
-- PDF
-- Unit Tests
