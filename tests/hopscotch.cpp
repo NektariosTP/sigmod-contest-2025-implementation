@@ -6,13 +6,20 @@
 // cmake --build build -- -j $(nproc)
 // ./build/unit_tests "[hopscotch]"
 
+// Macro to handle insert with duplicate checking (mimics execute.cpp behavior)
+#define HOPSCOTCH_INSERT(ht, key, value) do { \
+    if ((ht).find(key) == nullptr) { \
+        (ht).insert(key, value); \
+    } \
+} while(0)
+
 
 TEST_CASE("HopscotchHashTable - Basic insert and find with integers", "[hopscotch]") {
     HopscotchHashTable<int, int> table(16);
     
-    table.insert(1, 100);
-    table.insert(2, 200);
-    table.insert(3, 300);
+    HOPSCOTCH_INSERT(table, 1, 100);
+    HOPSCOTCH_INSERT(table, 2, 200);
+    HOPSCOTCH_INSERT(table, 3, 300);
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(*table.find(1) == 100);
@@ -23,7 +30,7 @@ TEST_CASE("HopscotchHashTable - Basic insert and find with integers", "[hopscotc
 TEST_CASE("HopscotchHashTable - Find non-existent key", "[hopscotch]") {
     HopscotchHashTable<int, int> table(16);
     
-    table.insert(1, 100);
+    HOPSCOTCH_INSERT(table, 1, 100);
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(table.find(2) == nullptr);
@@ -33,8 +40,8 @@ TEST_CASE("HopscotchHashTable - Find non-existent key", "[hopscotch]") {
 TEST_CASE("HopscotchHashTable - Duplicate key insertion (should be ignored)", "[hopscotch]") {
     HopscotchHashTable<int, int> table(16);
     
-    table.insert(1, 100);
-    table.insert(1, 200);  // Duplicate key - insert is ignored
+    HOPSCOTCH_INSERT(table, 1, 100);
+    HOPSCOTCH_INSERT(table, 1, 200);  // Duplicate key - insert is ignored by macro
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(*table.find(1) == 100);  // Original value preserved
@@ -43,9 +50,9 @@ TEST_CASE("HopscotchHashTable - Duplicate key insertion (should be ignored)", "[
 TEST_CASE("HopscotchHashTable - String keys and values", "[hopscotch]") {
     HopscotchHashTable<std::string, std::string> table(16);
     
-    table.insert("hello", "world");
-    table.insert("foo", "bar");
-    table.insert("test", "value");
+    HOPSCOTCH_INSERT(table, "hello", "world");
+    HOPSCOTCH_INSERT(table, "foo", "bar");
+    HOPSCOTCH_INSERT(table, "test", "value");
     
     REQUIRE(table.find("hello") != nullptr);
     REQUIRE(*table.find("hello") == "world");
@@ -58,8 +65,8 @@ TEST_CASE("HopscotchHashTable - Vector values (simulating join use case)", "[hop
     HopscotchHashTable<int, std::vector<size_t>> table(32);
     
     // Insert with empty vectors
-    table.insert(1, std::vector<size_t>{});
-    table.insert(2, std::vector<size_t>{});
+    HOPSCOTCH_INSERT(table, 1, (std::vector<size_t>{}));
+    HOPSCOTCH_INSERT(table, 2, (std::vector<size_t>{}));
     
     // Simulate the HASH_INSERT macro behavior, append to existing vector
     auto* vec1 = table.find(1);
@@ -82,8 +89,8 @@ TEST_CASE("HopscotchHashTable - Vector values (simulating join use case)", "[hop
 TEST_CASE("HopscotchHashTable - Different data types (int64_t)", "[hopscotch]") {
     HopscotchHashTable<int64_t, double> table(16);
     
-    table.insert(1000000000000L, 3.14);
-    table.insert(2000000000000L, 2.71);
+    HOPSCOTCH_INSERT(table, 1000000000000L, 3.14);
+    HOPSCOTCH_INSERT(table, 2000000000000L, 2.71);
     
     REQUIRE(table.find(1000000000000L) != nullptr);
     REQUIRE(*table.find(1000000000000L) == 3.14);
@@ -94,9 +101,9 @@ TEST_CASE("HopscotchHashTable - Edge case keys", "[hopscotch]") {
     HopscotchHashTable<int, int> table(16);
     
     // Test zero, negative, and extreme values
-    table.insert(0, 42);
-    table.insert(-1, 100);
-    table.insert(-999, 300);
+    HOPSCOTCH_INSERT(table, 0, 42);
+    HOPSCOTCH_INSERT(table, -1, 100);
+    HOPSCOTCH_INSERT(table, -999, 300);
     
     REQUIRE(table.find(0) != nullptr);
     REQUIRE(*table.find(0) == 42);
@@ -118,7 +125,7 @@ TEST_CASE("HopscotchHashTable - Stress test with many rehashes", "[hopscotch]") 
     
     // Insert 1000 elements, forcing multiple rehashes
     for (int i = 0; i < 1000; ++i) {
-        table.insert(i, i * 3);
+        HOPSCOTCH_INSERT(table, i, i * 3);
     }
     
     // Verify all elements
@@ -132,12 +139,12 @@ TEST_CASE("HopscotchHashTable - Mixed types with vector of indices", "[hopscotch
     HopscotchHashTable<std::string, std::vector<size_t>> table(64);
     
     // Simulate join scenario with multiple rows having same key
-    table.insert("key1", std::vector<size_t>{0});
+    HOPSCOTCH_INSERT(table, "key1", (std::vector<size_t>{0}));
     auto* vec = table.find("key1");
     vec->push_back(5);
     vec->push_back(10);
     
-    table.insert("key2", std::vector<size_t>{1, 2, 3});
+    HOPSCOTCH_INSERT(table, "key2", (std::vector<size_t>{1, 2, 3}));
     
     REQUIRE(table.find("key1")->size() == 3);
     REQUIRE(table.find("key2")->size() == 3);
@@ -159,7 +166,7 @@ TEST_CASE("HopscotchHashTable - Neighborhood constraint verification", "[hopscot
     }
     
     for (int key : same_hash_keys) {
-        table.insert(key, key);
+        HOPSCOTCH_INSERT(table, key, key);
     }
     
     // Despite having more than H elements with same ideal position,
@@ -177,7 +184,7 @@ TEST_CASE("HopscotchHashTable - High load factor near 0.9", "[hopscotch]") {
     // Fill to near max_load_factor (0.9)
     // 100 * 0.9 = 90, so insert 85 elements
     for (int i = 0; i < 85; ++i) {
-        table.insert(i, i * 3);
+        HOPSCOTCH_INSERT(table, i, i * 3);
     }
     
     // Should still work efficiently at high load
@@ -188,7 +195,7 @@ TEST_CASE("HopscotchHashTable - High load factor near 0.9", "[hopscotch]") {
     
     // Adding more should trigger rehash
     for (int i = 85; i < 100; ++i) {
-        table.insert(i, i * 3);
+        HOPSCOTCH_INSERT(table, i, i * 3);
     }
     
     // All should still be findable after rehash

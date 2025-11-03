@@ -40,16 +40,11 @@ class HopscotchHashTable {
 
     public:
         // Constructor
-        HopscotchHashTable(size_t initial_size = 1024) {
+        HopscotchHashTable(size_t initial_size = 10240) {
             table.resize(initial_size);
         }
 
         void insert(const K& key, V value) {
-            // Check if key already exists (need for unit tests because we do not use macro)
-            if (find(key) != nullptr) {
-                return;
-            }
-            
             // Check if we need to rehash
             if (entry_count + 1 > max_load_factor * table.size()) {
                 rehash();

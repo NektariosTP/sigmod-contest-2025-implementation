@@ -56,11 +56,6 @@ class CuckooHashTable {
         CuckooHashTable(size_t size = 1024) : table1(size), table2(size) {}
 
         void insert(const K& key, const V& value) {
-            // Check if key already exists (need for unit tests because we do not use macro)
-            if (find(key) != nullptr) {
-                return;
-            }
-
             K curr_key = key;
             V curr_value = value;
             size_t table_idx = 1;

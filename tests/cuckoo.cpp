@@ -6,13 +6,20 @@
 // cmake --build build -- -j $(nproc) unit_tests
 // ./build/unit_tests "[cuckoo]"
 
+// Macro to handle insert with duplicate checking (mimics execute.cpp behavior)
+#define CUCKOO_INSERT(ht, key, value) do { \
+    if ((ht).find(key) == nullptr) { \
+        (ht).insert(key, value); \
+    } \
+} while(0)
+
 
 TEST_CASE("CuckooHashTable - Basic insert and find with integers", "[cuckoo]") {
     CuckooHashTable<int, int> table(16);
     
-    table.insert(1, 100);
-    table.insert(2, 200);
-    table.insert(3, 300);
+    CUCKOO_INSERT(table, 1, 100);
+    CUCKOO_INSERT(table, 2, 200);
+    CUCKOO_INSERT(table, 3, 300);
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(*table.find(1) == 100);
@@ -23,7 +30,7 @@ TEST_CASE("CuckooHashTable - Basic insert and find with integers", "[cuckoo]") {
 TEST_CASE("CuckooHashTable - Find non-existent key", "[cuckoo]") {
     CuckooHashTable<int, int> table(16);
     
-    table.insert(1, 100);
+    CUCKOO_INSERT(table, 1, 100);
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(table.find(2) == nullptr);
@@ -33,8 +40,8 @@ TEST_CASE("CuckooHashTable - Find non-existent key", "[cuckoo]") {
 TEST_CASE("CuckooHashTable - Duplicate key insertion (should be ignored)", "[cuckoo]") {
     CuckooHashTable<int, int> table(16);
     
-    table.insert(1, 100);
-    table.insert(1, 200);  // Duplicate key - insert is ignored
+    CUCKOO_INSERT(table, 1, 100);
+    CUCKOO_INSERT(table, 1, 200);  // Duplicate key - insert is ignored by macro
     
     REQUIRE(table.find(1) != nullptr);
     REQUIRE(*table.find(1) == 100);  // Original value preserved
@@ -43,9 +50,9 @@ TEST_CASE("CuckooHashTable - Duplicate key insertion (should be ignored)", "[cuc
 TEST_CASE("CuckooHashTable - String keys and values", "[cuckoo]") {
     CuckooHashTable<std::string, std::string> table(16);
     
-    table.insert("hello", "world");
-    table.insert("foo", "bar");
-    table.insert("test", "value");
+    CUCKOO_INSERT(table, "hello", "world");
+    CUCKOO_INSERT(table, "foo", "bar");
+    CUCKOO_INSERT(table, "test", "value");
     
     REQUIRE(table.find("hello") != nullptr);
     REQUIRE(*table.find("hello") == "world");
@@ -58,8 +65,8 @@ TEST_CASE("CuckooHashTable - Vector values (simulating join use case)", "[cuckoo
     CuckooHashTable<int, std::vector<size_t>> table(32);
     
     // Insert with empty vectors
-    table.insert(1, std::vector<size_t>{});
-    table.insert(2, std::vector<size_t>{});
+    CUCKOO_INSERT(table, 1, (std::vector<size_t>{}));
+    CUCKOO_INSERT(table, 2, (std::vector<size_t>{}));
     
     // Simulate the HASH_INSERT macro behavior, append to existing vector
     auto* vec1 = table.find(1);
@@ -82,8 +89,8 @@ TEST_CASE("CuckooHashTable - Vector values (simulating join use case)", "[cuckoo
 TEST_CASE("CuckooHashTable - Different data types (int64_t)", "[cuckoo]") {
     CuckooHashTable<int64_t, double> table(16);
     
-    table.insert(1000000000000L, 3.14);
-    table.insert(2000000000000L, 2.71);
+    CUCKOO_INSERT(table, 1000000000000L, 3.14);
+    CUCKOO_INSERT(table, 2000000000000L, 2.71);
     
     REQUIRE(table.find(1000000000000L) != nullptr);
     REQUIRE(*table.find(1000000000000L) == 3.14);
@@ -94,9 +101,9 @@ TEST_CASE("CuckooHashTable - Edge case keys", "[cuckoo]") {
     CuckooHashTable<int, int> table(16);
     
     // Test zero, negative, and extreme values
-    table.insert(0, 42);
-    table.insert(-1, 100);
-    table.insert(-999, 300);
+    CUCKOO_INSERT(table, 0, 42);
+    CUCKOO_INSERT(table, -1, 100);
+    CUCKOO_INSERT(table, -999, 300);
     
     REQUIRE(table.find(0) != nullptr);
     REQUIRE(*table.find(0) == 42);
@@ -118,7 +125,7 @@ TEST_CASE("CuckooHashTable - Stress test with many rehashes", "[cuckoo]") {
     
     // Insert 1000 elements, forcing multiple rehashes
     for (int i = 0; i < 1000; ++i) {
-        table.insert(i, i * 3);
+        CUCKOO_INSERT(table, i, i * 3);
     }
     
     // Verify all elements
@@ -132,12 +139,12 @@ TEST_CASE("CuckooHashTable - Mixed types with vector of indices", "[cuckoo]") {
     CuckooHashTable<std::string, std::vector<size_t>> table(64);
     
     // Simulate join scenario with multiple rows having same key
-    table.insert("key1", std::vector<size_t>{0});
+    CUCKOO_INSERT(table, "key1", (std::vector<size_t>{0}));
     auto* vec = table.find("key1");
     vec->push_back(5);
     vec->push_back(10);
     
-    table.insert("key2", std::vector<size_t>{1, 2, 3});
+    CUCKOO_INSERT(table, "key2", (std::vector<size_t>{1, 2, 3}));
     
     REQUIRE(table.find("key1")->size() == 3);
     REQUIRE(table.find("key2")->size() == 3);
@@ -156,7 +163,7 @@ TEST_CASE("CuckooHashTable - Kick-chain behavior", "[cuckoo]") {
     std::vector<int> keys = {0, 8, 16, 24, 32, 40, 48, 56, 64, 72};
     
     for (size_t i = 0; i < keys.size(); ++i) {
-        table.insert(keys[i], keys[i] * 10);
+        CUCKOO_INSERT(table, keys[i], keys[i] * 10);
     }
     
     // All should still be accessible after evictions and kicks
@@ -172,7 +179,7 @@ TEST_CASE("CuckooHashTable - Force rehash with excessive kicks", "[cuckoo]") {
     
     // Insert enough elements to potentially exceed MAX_KICKS and trigger rehash
     for (int i = 0; i < 100; ++i) {
-        table.insert(i, i * 2);
+        CUCKOO_INSERT(table, i, i * 2);
     }
     
     // After rehashing, all elements should be findable
@@ -194,7 +201,7 @@ TEST_CASE("CuckooHashTable - Pathological collision pattern", "[cuckoo]") {
     
     // Insert all colliding keys - should trigger eviction chains and rehashing
     for (int key : colliding_keys) {
-        table.insert(key, key * 5);
+        CUCKOO_INSERT(table, key, key * 5);
     }
     
     // Despite heavy collisions, cuckoo should handle them via evictions and rehashing
