@@ -74,6 +74,9 @@ using HashTable = std::unordered_map<K, V>;
 
 namespace Contest {
 
+// ============================================================================
+// StringRowID: 64-bit structure to index strings in columnar storage
+// ============================================================================
 struct StringRowID {
     // BIT LAYOUT:
     // [63]    : Marker bit (1 = String, 0 = Int/Empty)
@@ -111,6 +114,48 @@ struct StringRowID {
     uint8_t get_column_id() const { return (bits >> 46) & 0xFF; };
     uint32_t get_page_id()  const { return (bits >> 16) & 0x3FFFFFFF; };
     uint16_t get_offset()   const { return bits & 0xFFFF; };
+};
+
+// ============================================================================
+// value_t: Union type to hold either int32_t or StringRowID
+// ============================================================================
+struct value_t {
+    union {
+        int32_t      int_value;
+        StringRowID  str_index;
+    };
+
+    // Default constructor
+    value_t() { str_index.bits = 0; }
+
+    // Parameterized Constructors
+    value_t(int32_t val) {
+        // Cast to uint32_t to avoid sign extension issues.
+        // Cast to uint64_t to zero upper bits.
+        // Finally, assign to bits.
+        str_index.bits = static_cast<uint64_t>(static_cast<uint32_t>(val));
+    }
+
+    value_t(StringRowID idx) : str_index(idx) {};
+
+    // Accessors
+    bool is_string() const { return str_index.isString(); }
+    bool is_null() const   { return str_index.isNull(); }
+
+    // Users must check is_string() before calling the following methods.
+    int32_t as_int() const {
+        return int_value;
+    }
+
+    StringRowID as_string_id() const {
+        return str_index;
+    }
+
+    // Operator "==" overload
+    bool operator==(const value_t& other) const {
+        // Compare the bits using str_index.bits to cover both cases.
+        return str_index.bits == other.str_index.bits;
+    }
 };
 
 using ExecuteResult = std::vector<std::vector<Data>>;
