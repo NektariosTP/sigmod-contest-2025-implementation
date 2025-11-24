@@ -74,6 +74,45 @@ using HashTable = std::unordered_map<K, V>;
 
 namespace Contest {
 
+struct StringRowID {
+    // BIT LAYOUT:
+    // [63]    : Marker bit (1 = String, 0 = Int/Empty)
+    // [62]    : Null bit   (1 = Null, 0 = Valid Value)
+    // [54-61] : Table ID   (8 bits)
+    // [46-53] : Column ID  (8 bits)
+    // [16-45] : Page ID    (30 bits)
+    // [0-15]  : Offset     (16 bits)
+    uint64_t bits;
+
+    // Default constructor (Invalid ID)
+    StringRowID() : bits(0) {}
+
+    // Parameterized constructor
+    StringRowID(uint8_t table_id, uint8_t column_id, uint32_t page_id, uint16_t offset, bool is_null = false) : bits(0) {
+        bits |= (uint64_t(1) << 63); // Marker bit
+
+        if (is_null) {
+            bits |= (uint64_t(1) << 62); // Null bit
+        }
+
+        if (!is_null) {
+            bits |= (uint64_t(table_id) & 0xFF) << 54;
+            bits |= (uint64_t(column_id) & 0xFF) << 46;
+            bits |= (uint64_t(page_id) & 0x3FFFFFFF) << 16;
+            bits |= (uint64_t(offset) & 0xFFFF);
+        }
+    }
+
+    // Getters
+    bool isString() const { return (bits >> 63) & 1; }
+    bool isNull()   const { return (bits >> 62) & 1; }
+
+    uint8_t get_table_id()  const { return (bits >> 54) & 0xFF; };
+    uint8_t get_column_id() const { return (bits >> 46) & 0xFF; };
+    uint32_t get_page_id()  const { return (bits >> 16) & 0x3FFFFFFF; };
+    uint16_t get_offset()   const { return bits & 0xFFFF; };
+};
+
 using ExecuteResult = std::vector<std::vector<Data>>;
 
 ExecuteResult execute_impl(const Plan& plan, size_t node_idx);
