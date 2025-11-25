@@ -158,10 +158,14 @@ struct value_t {
     }
 };
 
-using ExecuteResult = std::vector<std::vector<Data>>;
+// Change ExecuteResult to use value_t instead of Data.
+using ExecuteResult = std::vector<std::vector<value_t>>;
 
 ExecuteResult execute_impl(const Plan& plan, size_t node_idx);
 
+// ============================================================================
+// Hash Join Implementation
+// ============================================================================
 struct JoinAlgorithm {
     bool                                             build_left;
     ExecuteResult&                                   left;
@@ -170,94 +174,80 @@ struct JoinAlgorithm {
     size_t                                           left_col, right_col;
     const std::vector<std::tuple<size_t, DataType>>& output_attrs;
 
-    template <class T>
-    auto run() {
-        namespace views = ranges::views;
-        HashTable<T, std::vector<size_t>> hash_table;
+    void run() {
+        HashTable<int32_t, std::vector<size_t>> hash_table;
+
+        // Build Phase.
         if (build_left) {
-            for (auto&& [idx, record]: left | views::enumerate) {
-                std::visit(
-                    [&hash_table, idx = idx](const auto& key) {
-                        using Tk = std::decay_t<decltype(key)>;
-                        if constexpr (std::is_same_v<Tk, T>) {
-                            HASH_INSERT(hash_table, key, idx);
-                        } else if constexpr (not std::is_same_v<Tk, std::monostate>) {
-                            throw std::runtime_error("wrong type of field");
-                        }
-                    },
-                    record[left_col]);
+            for (size_t i = 0; i < left.size(); ++i) {
+                int32_t key = left[i][left_col].as_int();
+                HASH_INSERT(hash_table, key, i);
             }
-            for (auto& right_record: right) {
-                std::visit(
-                    [&](const auto& key) {
-                        using Tk = std::decay_t<decltype(key)>;
-                        if constexpr (std::is_same_v<Tk, T>) {
-                            if (auto* vec = HASH_FIND(hash_table, key); vec != nullptr) {
-                                for (auto left_idx: *vec) {
-                                    auto&             left_record = left[left_idx];
-                                    std::vector<Data> new_record;
-                                    new_record.reserve(output_attrs.size());
-                                    for (auto [col_idx, _]: output_attrs) {
-                                        if (col_idx < left_record.size()) {
-                                            new_record.emplace_back(left_record[col_idx]);
-                                        } else {
-                                            new_record.emplace_back(
-                                                right_record[col_idx - left_record.size()]);
-                                        }
-                                    }
-                                    results.emplace_back(std::move(new_record));
-                                }
+            // Probe Phase.
+            for (size_t i = 0; i < right.size(); ++i) {
+                int32_t key = right[i][right_col].as_int();
+
+                if (auto* vec = HASH_FIND(hash_table, key)) {
+                    // Found matching rows
+                    for (auto left_idx : *vec) {
+                        auto& left_record = left[left_idx];
+                        auto& right_record = right[i];
+                        std::vector<value_t> new_record;
+                        new_record.reserve(output_attrs.size());
+                        
+                        // Build output record by selecting columns
+                        for (auto [col_idx, _] : output_attrs) {
+                            if (col_idx < left_record.size()) {
+                                // Column from left table
+                                new_record.emplace_back(left_record[col_idx]);
+                            } else {
+                                // Column from right table
+                                new_record.emplace_back(right_record[col_idx - left_record.size()]);
                             }
-                        } else if constexpr (not std::is_same_v<Tk, std::monostate>) {
-                            throw std::runtime_error("wrong type of field");
                         }
-                    },
-                    right_record[right_col]);
+                        results.emplace_back(std::move(new_record));
+                    }
+                }
             }
         } else {
-            for (auto&& [idx, record]: right | views::enumerate) {
-                std::visit(
-                    [&hash_table, idx = idx](const auto& key) {
-                        using Tk = std::decay_t<decltype(key)>;
-                        if constexpr (std::is_same_v<Tk, T>) {
-                            HASH_INSERT(hash_table, key, idx);
-                        } else if constexpr (not std::is_same_v<Tk, std::monostate>) {
-                            throw std::runtime_error("wrong type of field");
-                        }
-                    },
-                    record[right_col]);
+            // Build Phase.
+            for (size_t i = 0; i < right.size(); ++i) {
+                int32_t key = right[i][right_col].as_int();
+                HASH_INSERT(hash_table, key, i);
             }
-            for (auto& left_record: left) {
-                std::visit(
-                    [&](const auto& key) {
-                        using Tk = std::decay_t<decltype(key)>;
-                        if constexpr (std::is_same_v<Tk, T>) {
-                            if (auto* vec = HASH_FIND(hash_table, key); vec != nullptr) {
-                                for (auto right_idx: *vec) {
-                                    auto&             right_record = right[right_idx];
-                                    std::vector<Data> new_record;
-                                    new_record.reserve(output_attrs.size());
-                                    for (auto [col_idx, _]: output_attrs) {
-                                        if (col_idx < left_record.size()) {
-                                            new_record.emplace_back(left_record[col_idx]);
-                                        } else {
-                                            new_record.emplace_back(
-                                                right_record[col_idx - left_record.size()]);
-                                        }
-                                    }
-                                    results.emplace_back(std::move(new_record));
-                                }
+            // Probe Phase.
+            for (size_t i = 0; i < left.size(); ++i) {
+                int32_t key = left[i][left_col].as_int();
+
+                if (auto* vec = HASH_FIND(hash_table, key)) {
+                    // Found matching rows
+                    for (auto right_idx : *vec) {
+                        auto& left_record = left[i];
+                        auto& right_record = right[right_idx];
+                        std::vector<value_t> new_record;
+                        new_record.reserve(output_attrs.size());
+                        
+                        // Build output record by selecting columns
+                        for (auto [col_idx, _] : output_attrs) {
+                            if (col_idx < left_record.size()) {
+                                // Column from left table
+                                new_record.emplace_back(left_record[col_idx]);
+                            } else {
+                                // Column from right table
+                                new_record.emplace_back(right_record[col_idx - left_record.size()]);
                             }
-                        } else if constexpr (not std::is_same_v<Tk, std::monostate>) {
-                            throw std::runtime_error("wrong type of field");
                         }
-                    },
-                    left_record[left_col]);
+                        results.emplace_back(std::move(new_record));
+                    }
+                }
             }
         }
     }
 };
 
+// ============================================================================
+// Execute Hash Join
+// ============================================================================
 ExecuteResult execute_hash_join(const Plan&          plan,
     const JoinNode&                                  join,
     const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
@@ -265,11 +255,9 @@ ExecuteResult execute_hash_join(const Plan&          plan,
     auto                           right_idx   = join.right;
     auto&                          left_node   = plan.nodes[left_idx];
     auto&                          right_node  = plan.nodes[right_idx];
-    auto&                          left_types  = left_node.output_attrs;
-    auto&                          right_types = right_node.output_attrs;
     auto                           left        = execute_impl(plan, left_idx);
     auto                           right       = execute_impl(plan, right_idx);
-    std::vector<std::vector<Data>> results;
+    ExecuteResult results;
 
     JoinAlgorithm join_algorithm{.build_left = join.build_left,
         .left                                = left,
@@ -278,31 +266,231 @@ ExecuteResult execute_hash_join(const Plan&          plan,
         .left_col                            = join.left_attr,
         .right_col                           = join.right_attr,
         .output_attrs                        = output_attrs};
-    if (join.build_left) {
-        switch (std::get<1>(left_types[join.left_attr])) {
-        case DataType::INT32:   join_algorithm.run<int32_t>(); break;
-        case DataType::INT64:   join_algorithm.run<int64_t>(); break;
-        case DataType::FP64:    join_algorithm.run<double>(); break;
-        case DataType::VARCHAR: join_algorithm.run<std::string>(); break;
-        }
-    } else {
-        switch (std::get<1>(right_types[join.right_attr])) {
-        case DataType::INT32:   join_algorithm.run<int32_t>(); break;
-        case DataType::INT64:   join_algorithm.run<int64_t>(); break;
-        case DataType::FP64:    join_algorithm.run<double>(); break;
-        case DataType::VARCHAR: join_algorithm.run<std::string>(); break;
-        }
-    }
+    join_algorithm.run();
 
     return results;
 }
 
-ExecuteResult execute_scan(const Plan&               plan,
-    const ScanNode&                                  scan,
-    const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
-    auto                           table_id = scan.base_table_id;
-    auto&                          input    = plan.inputs[table_id];
-    return Table::copy_scan(input, output_attrs);
+// From build_table.cpp:
+// HELPER FUNCTION: Check if a bit is set in a bitmap
+// Each bit represents one row: 1 = non-NULL, 0 = NULL
+inline bool get_bitmap(const uint8_t* bitmap, size_t idx) {
+    auto byte_idx = idx / 8;      // Which byte contains this bit
+    auto bit = idx % 8;           // Which bit within that byte
+    return bitmap[byte_idx] & (1u << bit);
+}
+
+// ============================================================================
+// Execute Scan Implementation
+// ============================================================================
+ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
+    auto table_id = scan.base_table_id;
+    auto& input = plan.inputs[table_id];
+    
+    // Pre-allocate the result matrix.
+    ExecuteResult results(input.num_rows, std::vector<value_t>(output_attrs.size()));
+    
+    // Process each requested output column
+    for (size_t col_out_idx = 0; col_out_idx < output_attrs.size(); ++col_out_idx) {
+        // col_idx: the index in the original table.
+        // type: DataType (INT32 or VARCHAR).
+        const auto& [col_idx, type] = output_attrs[col_out_idx];
+        
+        // Get the actual column from the input table.
+        const auto& column = input.columns[col_idx];
+        
+        // Global row index across pages.
+        size_t row_idx = 0;
+        
+        // Iterate through all pages in this column.
+        // Remember: columnar storage splits data into 8KB pages.
+        for (size_t page_idx = 0; page_idx < column.pages.size(); ++page_idx) {
+            auto* page_data = column.pages[page_idx]->data;
+            
+            // Handle INT32 columns
+            if (type == DataType::INT32) {
+                // INT32 Page Format:
+                // Bytes 0-1:   num_rows (uint16_t) - how many rows (records) in this page
+                // Bytes 2-3:   padding
+                // Bytes 4+:    actual int32_t values (only non-NULL ones)
+                // Last bytes:  bitmap indicating which rows are NULL
+                
+                // Read num_rows from page header (first 2 bytes)
+                auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
+                
+                // Get pointer to the int32 data (starts at byte 4)
+                auto* data_begin = reinterpret_cast<int32_t*>(page_data + 4);
+                
+                // Get pointer to the NULL bitmap (at end of page)
+                auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
+                
+                // Iterate through rows in this page
+                uint16_t data_idx = 0;
+
+                for (uint16_t i = 0; i < num_rows; ++i) {
+                    // Check if this row is NOT NULL using bitmap
+                    if (get_bitmap(bitmap, i)) {
+                        // Non-NULL: Read the value and create value_t
+                        results[row_idx++][col_out_idx] = value_t(data_begin[data_idx++]);
+                    } else {
+                        // NULL: Need to handle NULL int32 values
+                        StringRowID null_marker(0, 0, 0, 0, true);
+                        results[row_idx++][col_out_idx] = value_t(null_marker);
+                    }
+                }
+            }
+            // Handle VARCHAR columns
+            else if (type == DataType::VARCHAR) {
+                // Read num_rows from page header (first 2 bytes).
+                auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
+                
+                if (num_rows == 0xffff) {
+                    // Type 1: Long string start (0xffff)
+                    // Bytes 0-1:   0xffff marker
+                    // Bytes 2-3:   num_chars in THIS page
+                    // Bytes 4+:    string data
+                    // May be followed by continuation pages (0xfffe)
+
+                    StringRowID row_id(table_id, col_idx, page_idx, 0, false);
+                    results[row_idx++][col_out_idx] = value_t(row_id);
+                }
+                else if (num_rows == 0xfffe) {
+                    // Type 2: Long string continuation (0xfffe)
+                    // Bytes 0-1:   0xfffe marker
+                    // Bytes 2-3:   num_chars in this page
+                    // Bytes 4+:    more string data
+
+                    // Skip since it's already referenced by the 0xffff page.
+                    continue;
+                }
+                else {
+                    // Type 1: Regular page (num_rows < 0xfffe)
+                    // Bytes 0-1:   num_rows (uint16_t)
+                    // Bytes 2-3:   num_non_null (uint16_t)
+                    // Bytes 4+:    offsets array [uint16_t * num_non_null]
+                    //              Each offset points to end of string in data region
+                    // After offsets: actual string data
+                    // Last bytes:  bitmap for NULL values
+                    
+                    // Read num_non_null
+                    auto num_non_null = *reinterpret_cast<uint16_t*>(page_data + 2);
+                    
+                    auto* offsets = reinterpret_cast<uint16_t*>(page_data + 4);
+                    auto* data_begin = reinterpret_cast<char*>(page_data + 4 + num_non_null * 2);
+                    auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
+                    
+                    // Iterate through rows in this page
+                    uint16_t data_idx = 0;
+                    for (uint16_t i = 0; i < num_rows; ++i) {
+                        // Check bitmap
+                        if (get_bitmap(bitmap, i)) {
+                            // Non-NULL string: Create StringRowID
+                            StringRowID row_id(table_id, col_idx, page_idx, i, false);
+                            results[row_idx++][col_out_idx] = value_t(row_id);
+                            data_idx++;
+                        } else {
+                            // NULL string: Mark as NULL in StringRowID
+                            StringRowID row_id(table_id, col_idx, page_idx, i, true);
+                            results[row_idx++][col_out_idx] = value_t(row_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    // Return the filled result matrix.
+    return results;
+}
+
+// ============================================================================
+// Materialize Function: Convert ExecuteResult to vector<vector<Data>>
+// ============================================================================
+std::vector<std::vector<Data>> materialize(const ExecuteResult& results, const Plan& plan) {
+    std::vector<std::vector<Data>> materialized;
+    materialized.reserve(results.size());
+    
+    for (const auto& row : results) {
+        std::vector<Data> materialized_row;
+        materialized_row.reserve(row.size());
+        
+        for (const auto& val : row) {
+            // Use value_t helper methods to check type and extract value.
+            if (val.is_string()) {
+                // STRING value
+                StringRowID str_id = val.as_string_id();
+                
+                // Check if NULL
+                if (str_id.isNull()) {
+                    materialized_row.emplace_back(std::monostate{});
+                } else {
+                    // Get the table, column, and page.
+                    const auto& table = plan.inputs[str_id.get_table_id()];
+                    const auto& column = table.columns[str_id.get_column_id()];
+                    auto* page_data = column.pages[str_id.get_page_id()]->data;
+
+                    auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
+                    
+                    // Handle long strings (0xffff + 0xfffe).
+                    if (num_rows == 0xffff) {
+                        std::string result;
+                        size_t current_page_idx = str_id.get_page_id();
+                        
+                        // Read first page (0xffff).
+                        auto* first_page = column.pages[current_page_idx]->data;
+                        auto num_chars = *reinterpret_cast<uint16_t*>(first_page + 2);
+                        auto* data_begin = reinterpret_cast<char*>(first_page + 4);
+                        result.append(data_begin, num_chars);
+                        current_page_idx++;
+                        
+                        // Read continuation pages (0xfffe).
+                        while (current_page_idx < column.pages.size()) {
+                            auto* cont_page = column.pages[current_page_idx]->data;
+                            auto marker = *reinterpret_cast<uint16_t*>(cont_page);
+                            if (marker != 0xfffe) break;
+                            
+                            num_chars = *reinterpret_cast<uint16_t*>(cont_page + 2);
+                            data_begin = reinterpret_cast<char*>(cont_page + 4);
+                            result.append(data_begin, num_chars);
+                            current_page_idx++;
+                        }
+                        materialized_row.emplace_back(std::move(result));
+                    } 
+                    // Handle regular strings.
+                    else {
+                        // Regular VARCHAR page
+                        uint16_t position = str_id.get_offset();
+                        auto num_non_null = *reinterpret_cast<uint16_t*>(page_data + 2);
+                        auto* offsets = reinterpret_cast<uint16_t*>(page_data + 4);
+                        auto* data_begin = reinterpret_cast<char*>(page_data + 4 + num_non_null * 2);
+                        
+                        // Count non-null values before this position to find index in offsets array
+                        auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
+                        uint16_t data_idx = 0;
+                        for (uint16_t i = 0; i < position; ++i) {
+                            if (get_bitmap(bitmap, i)) data_idx++;
+                        }
+                        
+                        // Extract string
+                        uint16_t start = (data_idx == 0) ? 0 : offsets[data_idx - 1];
+                        uint16_t end = offsets[data_idx];
+                        std::string str(data_begin + start, data_begin + end);
+                        materialized_row.emplace_back(std::move(str));
+                    }
+                }
+            } else {
+                // INT32 value
+                if (val.is_null()) {
+                    materialized_row.emplace_back(std::monostate{});
+                } else {
+                    materialized_row.emplace_back(val.as_int());
+                }
+            }
+        }
+        materialized.emplace_back(std::move(materialized_row));
+    }
+    
+    return materialized;
 }
 
 ExecuteResult execute_impl(const Plan& plan, size_t node_idx) {
@@ -325,7 +513,10 @@ ColumnarTable execute(const Plan& plan, [[maybe_unused]] void* context) {
     auto ret_types  = plan.nodes[plan.root].output_attrs
                    | views::transform([](const auto& v) { return std::get<1>(v); })
                    | ranges::to<std::vector<DataType>>();
-    Table table{std::move(ret), std::move(ret_types)};
+    
+    auto materialized = materialize(ret, plan);
+    Table table{std::move(materialized), std::move(ret_types)};
+    
     return table.to_columnar();
 }
 
