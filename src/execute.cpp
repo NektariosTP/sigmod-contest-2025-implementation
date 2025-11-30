@@ -1,6 +1,7 @@
 #include <hardware.h>
 #include <plan.h>
 #include <table.h>
+#include <column_store.h>
 #include <robin_hood_hash_table.h>
 #include <hopscotch_hash_table.h>
 #include <cuckoo_hash_table.h>
