@@ -75,54 +75,61 @@ using HashTable = std::unordered_map<K, V>;
 namespace Contest {
 
 // ============================================================================
-// StringRowID: 64-bit structure to index strings in columnar storage
+// StringIndex: 64-bit struct to index strings in columnar storage
 // ============================================================================
-struct StringRowID {
-    // BIT LAYOUT:
-    // [63]    : Marker bit (1 = String, 0 = Int/Empty)
-    // [62]    : Null bit   (1 = Null, 0 = Valid Value)
-    // [54-61] : Table ID   (8 bits)
-    // [46-53] : Column ID  (8 bits)
-    // [16-45] : Page ID    (30 bits)
-    // [0-15]  : Offset     (16 bits)
+struct StringIndex {
     uint64_t bits;
 
     // Default constructor (Invalid ID)
-    StringRowID() : bits(0) {}
+    // Sets all bits to 0.
+    StringIndex() : bits(0) {}
 
     // Parameterized constructor
-    StringRowID(uint8_t table_id, uint8_t column_id, uint32_t page_id, uint16_t offset, bool is_null = false) : bits(0) {
-        bits |= (uint64_t(1) << 63); // Marker bit
+    // Initially sets all bits to 0.
+    StringIndex(uint8_t table_id, uint8_t column_id, uint32_t page_id, uint16_t offset, bool is_null = false) : bits(0) {
+        // bits are masked (extracted) with &, then shifted to their positions with << and finally set with OR (|).
+        // unit64_t(...) is needed to ensure valid bitwise operations.
+        // ex. shifting table_id (uint8_t) by 54 bits would result in undefined behavior.
 
+        // bit [63]    : Unused
+        // bit [62]    : Null bit (1 = Null, 0 = Valid Value)
         if (is_null) {
-            bits |= (uint64_t(1) << 62); // Null bit
+            bits |= (uint64_t(1) << 62);
         }
 
         if (!is_null) {
+            // bit [54-61] : Table ID (8 bits)
+            // Table ID identifies which input table the string belongs to.
             bits |= (uint64_t(table_id) & 0xFF) << 54;
+            // bit [46-53] : Column ID (8 bits)
+            // Column ID identifies which column in the table the string belongs to.
             bits |= (uint64_t(column_id) & 0xFF) << 46;
+            // bit [16-45] : Page ID (30 bits)
+            // Page ID identifies which page in the column the string is stored in.
             bits |= (uint64_t(page_id) & 0x3FFFFFFF) << 16;
+            // bit [0-15]  : Offset (16 bits)
+            // Offset identifies the position of the string within the page.
             bits |= (uint64_t(offset) & 0xFFFF);
         }
     }
 
     // Getters
-    bool isString() const { return (bits >> 63) & 1; }
-    bool isNull()   const { return (bits >> 62) & 1; }
+    // Use const to allow calling on const instances and ensure no modification.
+    bool is_string_null() const { return (bits >> 62) & 1; }
 
-    uint8_t get_table_id()  const { return (bits >> 54) & 0xFF; };
+    uint8_t get_table_id() const { return (bits >> 54) & 0xFF; };
     uint8_t get_column_id() const { return (bits >> 46) & 0xFF; };
-    uint32_t get_page_id()  const { return (bits >> 16) & 0x3FFFFFFF; };
-    uint16_t get_offset()   const { return bits & 0xFFFF; };
+    uint32_t get_page_id() const { return (bits >> 16) & 0x3FFFFFFF; };
+    uint16_t get_offset() const { return bits & 0xFFFF; };
 };
 
 // ============================================================================
-// value_t: Union type to hold either int32_t or StringRowID
+// value_t: Union type to hold either int32_t or StringIndex
 // ============================================================================
 struct value_t {
     union {
         int32_t      int_value;
-        StringRowID  str_index;
+        StringIndex  str_index;
     };
 
     // Default constructor
@@ -136,20 +143,15 @@ struct value_t {
         str_index.bits = static_cast<uint64_t>(static_cast<uint32_t>(val));
     }
 
-    value_t(StringRowID idx) : str_index(idx) {};
+    value_t(StringIndex idx) : str_index(idx) {};
 
     // Accessors
-    bool is_string() const { return str_index.isString(); }
-    bool is_null() const   { return str_index.isNull(); }
+    bool is_null() const { return str_index.is_string_null(); }
 
-    // Users must check is_string() before calling the following methods.
-    int32_t as_int() const {
-        return int_value;
-    }
+    // Users must check is_null() before calling these methods.
+    int32_t as_int() const { return int_value; }
 
-    StringRowID as_string_id() const {
-        return str_index;
-    }
+    StringIndex as_string_id() const { return str_index; }
 
     // Operator "==" overload
     bool operator==(const value_t& other) const {
@@ -334,7 +336,7 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
                         results[row_idx++][col_out_idx] = value_t(data_begin[data_idx++]);
                     } else {
                         // NULL: Need to handle NULL int32 values
-                        StringRowID null_marker(0, 0, 0, 0, true);
+                        StringIndex null_marker(0, 0, 0, 0, true);
                         results[row_idx++][col_out_idx] = value_t(null_marker);
                     }
                 }
@@ -351,7 +353,7 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
                     // Bytes 4+:    string data
                     // May be followed by continuation pages (0xfffe)
 
-                    StringRowID row_id(table_id, col_idx, page_idx, 0, false);
+                    StringIndex row_id(table_id, col_idx, page_idx, 0, false);
                     results[row_idx++][col_out_idx] = value_t(row_id);
                 }
                 else if (num_rows == 0xfffe) {
@@ -384,13 +386,13 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
                     for (uint16_t i = 0; i < num_rows; ++i) {
                         // Check bitmap
                         if (get_bitmap(bitmap, i)) {
-                            // Non-NULL string: Create StringRowID
-                            StringRowID row_id(table_id, col_idx, page_idx, i, false);
+                            // Non-NULL string: Create StringIndex
+                            StringIndex row_id(table_id, col_idx, page_idx, i, false);
                             results[row_idx++][col_out_idx] = value_t(row_id);
                             data_idx++;
                         } else {
-                            // NULL string: Mark as NULL in StringRowID
-                            StringRowID row_id(table_id, col_idx, page_idx, i, true);
+                            // NULL string: Mark as NULL in StringIndex
+                            StringIndex row_id(table_id, col_idx, page_idx, i, true);
                             results[row_idx++][col_out_idx] = value_t(row_id);
                         }
                     }
@@ -404,9 +406,9 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
 }
 
 // ============================================================================
-// Helper: Fetch actual string from StringRowID
+// Helper: Fetch actual string from StringIndex
 // ============================================================================
-std::string fetch_string(const Plan& plan, const StringRowID& str_id) {
+std::string fetch_string(const Plan& plan, const StringIndex& str_id) {
     const auto& table = plan.inputs[str_id.get_table_id()];
     const auto& column = table.columns[str_id.get_column_id()];
     auto* page_data = column.pages[str_id.get_page_id()]->data;
@@ -528,7 +530,7 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                         is_null.push_back(true);
                         strings.push_back("");
                     } else {
-                        StringRowID str_id = val.as_string_id();
+                        StringIndex str_id = val.as_string_id();
                         std::string str = fetch_string(plan, str_id);
                         
                         // Check if string fits (need space for: offsets + data + bitmap)
