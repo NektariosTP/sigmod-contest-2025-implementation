@@ -7,9 +7,9 @@
 #include <structs.h>
 
 // Uncomment the desired hash table implementation
-// #define USE_STD_UNORDERED_MAP  
+#define USE_STD_UNORDERED_MAP  
 // #define USE_ROBIN_HOOD
-#define USE_HOPSCOTCH
+// #define USE_HOPSCOTCH
 // #define USE_CUCKOO
 
 
@@ -82,6 +82,41 @@ ExecuteResult execute_impl(const Plan& plan, size_t node_idx);
 
 // ============================================================================
 // Hash Join Implementation
+// Combines two tables (ExecuteResult) based on matching values in a specified column.
+// Builds a hash table (ExecuteResult) from one table and finds matches from the other table.
+//
+// AI Example:
+// 
+// Input:
+//
+// Left table (employees):
+// Row 0: [dept_id=1, name="Alice"]
+// Row 1: [dept_id=2, name="Bob"]
+// Row 2: [dept_id=1, name="Carol"]
+// Right table (departments):
+// Row 0: [dept_id=1, dept_name="Sales"]
+// Row 1: [dept_id=3, dept_name="IT"]
+//
+// Join: left.dept_id = right.dept_id
+// Output columns: [0, 1, 3] (dept_id, name, dept_name)
+//
+// Hash table after building left:
+// 1 -> [0, 2]
+// 2 -> [1]
+//
+// Probe row 0 (dept_id=1):
+//   - Find in hash table: [0, 2]
+//   - Match with left row 0: [1, "Alice", "Sales"] -> results
+//   - Match with left row 2: [1, "Carol", "Sales"] -> results
+//
+// Probe row 1 (dept_id=3):
+//   - Find in hash table: nullptr (no match)
+//   - Skip
+//
+// results = [
+//   [value_t(1), value_t("Alice"), value_t("Sales")],
+//   [value_t(1), value_t("Carol"), value_t("Sales")]
+// ]
 // ============================================================================
 struct JoinAlgorithm {
     bool                                             build_left;
@@ -92,33 +127,48 @@ struct JoinAlgorithm {
     const std::vector<std::tuple<size_t, DataType>>& output_attrs;
 
     void run() {
+        // int32_t represents the join key value (id) and vector<size_t> represents row indices with that key.
         HashTable<int32_t, std::vector<size_t>> hash_table;
 
         // Build Phase.
         if (build_left) {
-            for (size_t i = 0; i < left.size(); ++i) {
-                int32_t key = left[i][left_col].as_int();
-                HASH_INSERT(hash_table, key, i);
+            // Iterate through all rows in the left table.
+            for (size_t idx = 0; idx < left.size(); ++idx) {
+                // Assume join keys are always INT32. - Taken from PDF.
+                int32_t key = left[idx][left_col].as_int();
+                // Insert using macro (key -> row index).
+                HASH_INSERT(hash_table, key, idx);
             }
             // Probe Phase.
-            for (size_t i = 0; i < right.size(); ++i) {
-                int32_t key = right[i][right_col].as_int();
+            // Iterate through all rows in the right table.
+            for (size_t idx = 0; idx < right.size(); ++idx) {
+                // Get probe key from the right table.
+                int32_t key = right[idx][right_col].as_int();
 
+                // Look up matching rows in the hash table using macro.
                 if (auto* vec = HASH_FIND(hash_table, key)) {
-                    // Found matching rows
+                    // For each matching left row index.
                     for (auto left_idx : *vec) {
                         auto& left_record = left[left_idx];
-                        auto& right_record = right[i];
+                        auto& right_record = right[idx];
+
+                        // Construct empty output record with space for all the output columns.
                         std::vector<value_t> new_record;
+                        // reserve increases the capacity of the vector to avoid multiple allocations.
                         new_record.reserve(output_attrs.size());
                         
                         // Build output record by selecting columns
+                        // No duplicate column for keys since output_attrs defines which columns to include. Defined in plan.h, not by us.
                         for (auto [col_idx, _] : output_attrs) {
+                            // [ 0, left_record.size() ) -> left table
                             if (col_idx < left_record.size()) {
                                 // Column from left table
                                 new_record.emplace_back(left_record[col_idx]);
-                            } else {
+                            }
+                            // [ left_record.size(), ... ) -> right table
+                            else {
                                 // Column from right table
+                                // Subtract left_record.size() to erase the offset caused by the left table emplacements.
                                 new_record.emplace_back(right_record[col_idx - left_record.size()]);
                             }
                         }
@@ -127,6 +177,7 @@ struct JoinAlgorithm {
                 }
             }
         } else {
+        // No comments needed, same as above but swapped sides.
             // Build Phase.
             for (size_t i = 0; i < right.size(); ++i) {
                 int32_t key = right[i][right_col].as_int();
@@ -137,20 +188,16 @@ struct JoinAlgorithm {
                 int32_t key = left[i][left_col].as_int();
 
                 if (auto* vec = HASH_FIND(hash_table, key)) {
-                    // Found matching rows
                     for (auto right_idx : *vec) {
                         auto& left_record = left[i];
                         auto& right_record = right[right_idx];
                         std::vector<value_t> new_record;
                         new_record.reserve(output_attrs.size());
                         
-                        // Build output record by selecting columns
                         for (auto [col_idx, _] : output_attrs) {
                             if (col_idx < left_record.size()) {
-                                // Column from left table
                                 new_record.emplace_back(left_record[col_idx]);
                             } else {
-                                // Column from right table
                                 new_record.emplace_back(right_record[col_idx - left_record.size()]);
                             }
                         }
@@ -164,25 +211,32 @@ struct JoinAlgorithm {
 
 // ============================================================================
 // Execute Hash Join
+// Sets up and runs the hash join algorithm.
+// Deletions were necessary to switch to value_t (unified representation), mostly having to do with data type info.
 // ============================================================================
-ExecuteResult execute_hash_join(const Plan&          plan,
-    const JoinNode&                                  join,
-    const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
-    auto                           left_idx    = join.left;
-    auto                           right_idx   = join.right;
-    auto&                          left_node   = plan.nodes[left_idx];
-    auto&                          right_node  = plan.nodes[right_idx];
-    auto                           left        = execute_impl(plan, left_idx);
-    auto                           right       = execute_impl(plan, right_idx);
+ExecuteResult execute_hash_join(const Plan& plan, const JoinNode& join, const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
+    // Extract left and right indices.
+    auto left_idx   = join.left;
+    auto right_idx  = join.right;
+
+    // Execute left and right nodes recursively.
+    // Each child node could be a ScanNode or another JoinNode.
+    auto left  = execute_impl(plan, left_idx);
+    auto right = execute_impl(plan, right_idx);
+
+    // Prepare empty results container.
     ExecuteResult results;
 
-    JoinAlgorithm join_algorithm{.build_left = join.build_left,
-        .left                                = left,
-        .right                               = right,
-        .results                             = results,
-        .left_col                            = join.left_attr,
-        .right_col                           = join.right_attr,
-        .output_attrs                        = output_attrs};
+    // Initialize the JoinAlgorithm struct and run the join.
+    JoinAlgorithm join_algorithm{
+        .build_left = join.build_left,
+        .left         = left,
+        .right        = right,
+        .results      = results,
+        // left_col and right_col symbolize which columns contain the join keys !!! (SOS)
+        .left_col     = join.left_attr,
+        .right_col    = join.right_attr,
+        .output_attrs = output_attrs};
     join_algorithm.run();
 
     return results;
