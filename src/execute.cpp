@@ -297,15 +297,16 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
             if (type == DataType::INT32) {
                 // Taken directly from build_table.cpp !!!
                 // INT32 Page Format:
-                // Bytes 0-3:  num_rows (uint32_t) - how many rows (records) in this page
+                // Bytes 0-1:  num_rows (uint16_t) - how many rows (records) in this page
+                // Bytes 2-3:  padding
                 // Bytes 4+:   actual int32_t values (only non-NULL ones)
                 // Last bytes: bitmap indicating which rows are NULL
                 
                 // reinterpret_cast: converts the pointer to any other type of pointer.
 
                 // Read how many rows are in this page.
-                // page_data = uint8_t* | cast -> uint32_t* | * -> dereference to read | auto -> uint32_t
-                auto num_rows = *reinterpret_cast<uint32_t*>(page_data);
+                // page_data = uint8_t* | cast -> uint16_t* | * -> dereference to read | auto -> uint16_t
+                auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
                 
                 // Get pointer to the int32 data (starts at byte 4)
                 // page_data + 4 -> pointer points to byte 4 | cast -> int32_t* | auto* -> int32_t*
@@ -494,8 +495,8 @@ ColumnarTable materialized_to_columnar(const ExecuteResult& results, const Plan&
                 auto* page_data = reinterpret_cast<uint8_t*>(page->data);
                 
                 // Calculate how many rows fit in this page
-                // Page layout: [num_rows(4)] [data...] [bitmap at end]
-                // PAGE_SIZE - 4 bytes for header (num_rows)
+                // Page layout: [num_rows(2)] [padding(2)] [data...] [bitmap at end]
+                // PAGE_SIZE - 4 bytes for header (num_rows + padding)
                 // Each row needs 4 bytes ( sizeof(int32_t) ) + 1 bit ( 1.0/8 bytes ).
                 size_t max_rows_per_page = (PAGE_SIZE - 4) / (sizeof(int32_t) + 1.0/8);
                 // Maximum capacity vs remaining rows to process.
@@ -504,7 +505,7 @@ ColumnarTable materialized_to_columnar(const ExecuteResult& results, const Plan&
                 size_t rows_in_page = std::min(max_rows_per_page, results.size() - row_idx);
                 
                 // Write header
-                *reinterpret_cast<uint32_t*>(page_data) = static_cast<uint32_t>(rows_in_page);
+                *reinterpret_cast<uint16_t*>(page_data) = static_cast<uint16_t>(rows_in_page);
                 
                 // Prepare data and bitmap
                 auto* data_begin = reinterpret_cast<int32_t*>(page_data + 4);
