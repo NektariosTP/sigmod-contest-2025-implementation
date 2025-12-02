@@ -256,10 +256,16 @@ inline bool get_bitmap(const uint8_t* bitmap, size_t idx) {
     return bitmap[byte_idx] & (1u << bit);
 }
 
+inline void set_bitmap(uint8_t* bitmap, size_t idx) {
+    auto byte_idx = idx / 8;      // Which byte contains this bit
+    auto bit = idx % 8;           // Which bit within that byte
+    bitmap[byte_idx] |= (1u << bit);
+}
+
 // ============================================================================
 // Execute Scan Implementation
 // Reads data from a ColumnarTable based on the ScanNode and outputs an ExecuteResult.
-// No longer uses copy_scan(), BUT CODE AND BIT LAYOUTS WERE STOLEN FROM IT !!!
+// No longer uses copy_scan() from build_table.cpp, BUT CODE AND BIT LAYOUTS WERE STOLEN FROM IT !!!
 // ============================================================================
 ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
     auto table_id = scan.base_table_id;
@@ -396,9 +402,13 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
 // Helper: Fetch actual string from StringIndex
 // ============================================================================
 std::string fetch_string(const Plan& plan, const StringIndex& str_id) {
+    // Use getters from StringIndex to extract components.
+    // Reference the correct table and column
     const auto& table = plan.inputs[str_id.get_table_id()];
     const auto& column = table.columns[str_id.get_column_id()];
+    // Pointer to the correct page since pointer arithmetic is needed.
     auto* page_data = column.pages[str_id.get_page_id()]->data;
+    // basic int value.
     auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
     
     // Handle long strings (0xffff + 0xfffe)
@@ -410,37 +420,47 @@ std::string fetch_string(const Plan& plan, const StringIndex& str_id) {
         auto* first_page = column.pages[current_page_idx]->data;
         auto num_chars = *reinterpret_cast<uint16_t*>(first_page + 2);
         auto* data_begin = reinterpret_cast<char*>(first_page + 4);
+        // Append the data from the first page.
         result.append(data_begin, num_chars);
         current_page_idx++;
         
         // Read continuation pages (0xfffe)
         while (current_page_idx < column.pages.size()) {
             auto* cont_page = column.pages[current_page_idx]->data;
-            auto marker = *reinterpret_cast<uint16_t*>(cont_page);
-            if (marker != 0xfffe) break;
+            auto num_rows = *reinterpret_cast<uint16_t*>(cont_page);
+            // Break if not a continuation page
+            if (num_rows != 0xfffe) break;
             
             num_chars = *reinterpret_cast<uint16_t*>(cont_page + 2);
             data_begin = reinterpret_cast<char*>(cont_page + 4);
+            // Append the data from the continuation page.
             result.append(data_begin, num_chars);
             current_page_idx++;
         }
+        
+        // Return the concatenated string from all pages.
         return result;
     }
     
     // Handle regular strings
+    // Get position within the page.
     uint16_t position = str_id.get_offset();
+    
+    // Read page layout.
     auto num_non_null = *reinterpret_cast<uint16_t*>(page_data + 2);
     auto* offsets = reinterpret_cast<uint16_t*>(page_data + 4);
     auto* data_begin = reinterpret_cast<char*>(page_data + 4 + num_non_null * 2);
-    
-    // Count non-null values before this position
     auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
+    // Count non-null values before this position to find correct offset.
     uint16_t data_idx = 0;
     for (uint16_t i = 0; i < position; ++i) {
-        if (get_bitmap(bitmap, i)) data_idx++;
+        if (get_bitmap(bitmap, i)) {
+            data_idx++;
+        }
     }
     
     // Extract string
+    // 0 if first string, else offset of previous string.
     uint16_t start = (data_idx == 0) ? 0 : offsets[data_idx - 1];
     uint16_t end = offsets[data_idx];
     return std::string(data_begin + start, data_begin + end);
@@ -449,25 +469,38 @@ std::string fetch_string(const Plan& plan, const StringIndex& str_id) {
 // ============================================================================
 // Materialize ExecuteResult to ColumnarTable
 // ============================================================================
-ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& plan, const std::vector<DataType>& types) {
+ColumnarTable materialized_to_columnar(const ExecuteResult& results, const Plan& plan, const std::vector<DataType>& types) {
+    // Initialize output ColumnarTable.
     ColumnarTable output;
     output.num_rows = results.size();
     
     // For each column in the output
     for (size_t col_idx = 0; col_idx < types.size(); ++col_idx) {
+        // Create empty Column with the given data type.
         Column column(types[col_idx]);
         
+        // Handle INT32 columns.
         if (types[col_idx] == DataType::INT32) {
             // Write INT32 column pages
+            
+            // Global row index across pages.
             size_t row_idx = 0;
             
+            // Loop until all rows are processed.
             while (row_idx < results.size()) {
+                // Function new_page is from struct Column in plan.h.
                 Page* page = column.new_page();
+                // Get pointer to page data.
                 auto* page_data = reinterpret_cast<uint8_t*>(page->data);
                 
                 // Calculate how many rows fit in this page
                 // Page layout: [num_rows(4)] [data...] [bitmap at end]
+                // PAGE_SIZE - 4 bytes for header (num_rows)
+                // Each row needs 4 bytes ( sizeof(int32_t) ) + 1 bit ( 1.0/8 bytes ).
                 size_t max_rows_per_page = (PAGE_SIZE - 4) / (sizeof(int32_t) + 1.0/8);
+                // Maximum capacity vs remaining rows to process.
+                // or
+                // Full page or partial page.
                 size_t rows_in_page = std::min(max_rows_per_page, results.size() - row_idx);
                 
                 // Write header
@@ -475,32 +508,42 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                 
                 // Prepare data and bitmap
                 auto* data_begin = reinterpret_cast<int32_t*>(page_data + 4);
+                // This equation has already been explained above.
                 auto* bitmap = page_data + PAGE_SIZE - ((rows_in_page + 7) / 8);
+                // Initialize the (rows_in_page + 7) / 8 bytes pointed by bitmap to 0.
                 std::memset(bitmap, 0, (rows_in_page + 7) / 8);
                 
+                // Iterate through the determined number of rows for this page.
                 uint16_t data_idx = 0;
                 for (size_t i = 0; i < rows_in_page; ++i) {
+                    // Get the value from results in ExecuteResult format.
                     const auto& val = results[row_idx + i][col_idx];
                     
                     if (!val.is_null()) {
-                        // Non-NULL value
+                        // Write non-NULL value as int.
                         data_begin[data_idx++] = val.as_int();
                         // Set bit in bitmap
-                        size_t byte_idx = i / 8;
-                        size_t bit = i % 8;
-                        bitmap[byte_idx] |= (1u << bit);
+                        set_bitmap(bitmap, i);
                     }
+                    // Null values are ignored.
                 }
                 
+                // Move to next set of rows.
                 row_idx += rows_in_page;
             }
         }
+        // Handle VARCHAR columns.
         else if (types[col_idx] == DataType::VARCHAR) {
             // Write VARCHAR column pages
+
+            // Global row index across pages.
             size_t row_idx = 0;
             
+            // Loop until all rows are processed.
             while (row_idx < results.size()) {
+                // Function new_page is from struct Column in plan.h.
                 Page* page = column.new_page();
+                // Get pointer to page data.
                 auto* page_data = reinterpret_cast<uint8_t*>(page->data);
                 
                 // Collect strings for this page
@@ -509,56 +552,76 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                 size_t total_string_bytes = 0;
                 size_t rows_in_page = 0;
                 
-                // Calculate how many rows fit
+                // Iterate through rows to fill this page.
+                // Starting from row_idx because previous pages have already processed earlier rows.
+                // INT32 is different because we can calculate max_rows_per_page.
                 for (size_t i = row_idx; i < results.size(); ++i) {
+                    // Get the value from results in ExecuteResult format.
                     const auto& val = results[i][col_idx];
                     
+                    // Check if adding this string would exceed page size.
                     if (val.is_null()) {
                         is_null.push_back(true);
                         strings.push_back("");
-                    } else {
+                    }
+                    // Non-NULL string
+                    else {
                         StringIndex str_id = val.as_string_id();
+                        // Fetch actual string data using helper function in order to save it into the page.
                         std::string str = fetch_string(plan, str_id);
                         
-                        // Check if string fits (need space for: offsets + data + bitmap)
+                        // strings collected so far - num of null strings + 1 (current string)
                         size_t non_null_count = strings.size() - std::count(is_null.begin(), is_null.end(), true) + 1;
+                        // Header (4) + offsets (non_null_count * 2) + string data so far + current string size + bitmap
                         size_t needed = 4 + non_null_count * 2 + total_string_bytes + str.size() + ((rows_in_page + 1 + 7) / 8);
                         
+                        // Check if adding this string would exceed page size.
                         if (needed > PAGE_SIZE) {
                             // Page full
                             break;
                         }
                         
+                        // If page size was not exceeded, add string to this page.
                         is_null.push_back(false);
                         total_string_bytes += str.size();
+                        // std::move to avoid copying string data.
                         strings.push_back(std::move(str));
                     }
                     
+                    // Successfully added this row's string.
                     rows_in_page++;
-                    if (rows_in_page >= 65535) break; // Max rows per page
+                    // Max rows per page.
+                    // max(uint16_t) = 65535 = 2^16 - 1.
+                    // row_count field in page header is uint16_t.
+                    if (rows_in_page >= 65535) break;
                 }
                 
-                // Write page header
+                // reinterpret_cast: pointer -> pointer of another type.
+                // static_cast: type -> another type.
+
+                // Write page header in the defined address at page_data.
                 *reinterpret_cast<uint16_t*>(page_data) = static_cast<uint16_t>(rows_in_page);
                 size_t non_null_count = rows_in_page - std::count(is_null.begin(), is_null.end(), true);
                 *reinterpret_cast<uint16_t*>(page_data + 2) = static_cast<uint16_t>(non_null_count);
                 
-                // Write offsets and data
+                // Prepare offsets, data region, and bitmap pointers.
                 auto* offsets = reinterpret_cast<uint16_t*>(page_data + 4);
                 auto* data_begin = reinterpret_cast<char*>(page_data + 4 + non_null_count * 2);
                 auto* bitmap = page_data + PAGE_SIZE - ((rows_in_page + 7) / 8);
                 std::memset(bitmap, 0, (rows_in_page + 7) / 8);
                 
+                // Write string data, offsets, and bitmap
                 char* current_data = data_begin;
                 uint16_t offset_idx = 0;
                 
                 for (size_t i = 0; i < rows_in_page; ++i) {
                     if (!is_null[i]) {
-                        // Copy string data
+                        // Copy the strings gathered earlier into the data region.
                         std::memcpy(current_data, strings[i].data(), strings[i].size());
                         current_data += strings[i].size();
                         
-                        // Write offset (cumulative position)
+                        // Write offset
+                        // offsets point to the END of each string.
                         offsets[offset_idx++] = static_cast<uint16_t>(current_data - data_begin);
                         
                         // Set bit in bitmap
@@ -568,16 +631,22 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                     }
                 }
                 
+                // Move to next set of unprocessed rows.
                 row_idx += rows_in_page;
             }
         }
-        
+        // Add the filled column to the output table.
         output.columns.push_back(std::move(column));
     }
     
+    // Finally, return the constructed ColumnarTable.
     return output;
 }
 
+// ============================================================================
+// Unchanged execute_impl Function
+// Recursively executes the plan starting from the given node index.
+// ============================================================================
 ExecuteResult execute_impl(const Plan& plan, size_t node_idx) {
     auto& node = plan.nodes[node_idx];
     return std::visit(
@@ -592,14 +661,24 @@ ExecuteResult execute_impl(const Plan& plan, size_t node_idx) {
         node.data);
 }
 
+// ============================================================================
+// execute Function
+// Removed usage of Table::to_columnar(), which relied on Data instead of value_t.
+// Replaced it with custom materialized_to_columnar() function.
+// ============================================================================
 ColumnarTable execute(const Plan& plan, [[maybe_unused]] void* context) {
     namespace views = ranges::views;
+    
+    // 1. Execute the query plan starting from root.
     auto ret        = execute_impl(plan, plan.root);
+
+    // 2. Extract output column types.
     auto ret_types  = plan.nodes[plan.root].output_attrs
                    | views::transform([](const auto& v) { return std::get<1>(v); })
                    | ranges::to<std::vector<DataType>>();
     
-    return materialize_to_columnar(ret, plan, ret_types);
+    // 3. Materialize ExecuteResult back to ColumnarTable.
+    return materialized_to_columnar(ret, plan, ret_types);
 }
 
 void* build_context() {
