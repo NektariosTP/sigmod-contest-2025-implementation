@@ -138,6 +138,8 @@ struct JoinAlgorithm {
         if (build_left) {
             // Iterate through all rows in the left table.
             for (size_t idx = 0; idx < left.size(); ++idx) {
+                // Skip NULL keys (NULLs don't match anything, including other NULLs)
+                if (left[idx][left_col].is_null()) continue;
                 // Assume join keys are always INT32. - Taken from PDF.
                 int32_t key = left[idx][left_col].as_int();
                 // Insert using macro (key -> row index).
@@ -146,6 +148,8 @@ struct JoinAlgorithm {
             // Probe Phase.
             // Iterate through all rows in the right table.
             for (size_t idx = 0; idx < right.size(); ++idx) {
+                // Skip NULL keys (NULLs don't match anything, including other NULLs)
+                if (right[idx][right_col].is_null()) continue;
                 // Get probe key from the right table.
                 int32_t key = right[idx][right_col].as_int();
 
@@ -186,11 +190,15 @@ struct JoinAlgorithm {
         // No comments needed, same as above but swapped sides.
             // Build Phase.
             for (size_t i = 0; i < right.size(); ++i) {
+                // Skip NULL keys
+                if (right[i][right_col].is_null()) continue;
                 int32_t key = right[i][right_col].as_int();
                 HASH_INSERT(hash_table, key, i);
             }
             // Probe Phase.
             for (size_t i = 0; i < left.size(); ++i) {
+                // Skip NULL keys
+                if (left[i][left_col].is_null()) continue;
                 int32_t key = left[i][left_col].as_int();
 
                 if (auto* vec = HASH_FIND(hash_table, key)) {
@@ -561,7 +569,7 @@ ColumnarTable materialized_to_columnar(const ExecuteResult& results, const Plan&
                     // Get the value from results in ExecuteResult format.
                     const auto& val = results[i][col_idx];
                     
-                    // Check if adding this string would exceed page size.
+                    // Check for NULL string
                     if (val.is_null()) {
                         is_null.push_back(true);
                         strings.push_back("");
