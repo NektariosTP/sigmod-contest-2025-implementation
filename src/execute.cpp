@@ -568,7 +568,7 @@ ColumnarTable materialized_to_columnar(const ExecuteResult& results, const Plan&
                     // Get the value from results in ExecuteResult format.
                     const auto& val = results[i][col_idx];
                     
-                    // Check if adding this string would exceed page size.
+                    // Check for NULL string
                     if (val.is_null()) {
                         is_null.push_back(true);
                         strings.push_back("");
