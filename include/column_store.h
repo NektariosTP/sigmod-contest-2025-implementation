@@ -54,15 +54,22 @@ struct column_t {
     // Add value to column, allocating new page if needed
     void push_back(value_t val) {
         if (pages.empty() || pages.back()->is_full()) {
-            // make_unique creates a new PageBuffer and wraps it in a unique_ptr
+            // make_unique creates a new PageBuffer and wraps it in a unique_ptr (equivalent to new for normal pointers)
             pages.push_back(std::make_unique<PageBuffer>());
         }
         pages.back()->push_back(val);
         total_rows++;
     }
     
-    // Get element at index i
+    // Get element at index i (mutable access)
     value_t& get(size_t i) {
+        size_t page_num = i / PAGE_CAPACITY;    // which page
+        size_t slot = i % PAGE_CAPACITY;        // position in that page
+        return pages[page_num]->data[slot];
+    }
+    
+    // Get element at index i (read-only access from const column_t)
+    const value_t& get(size_t i) const {
         size_t page_num = i / PAGE_CAPACITY;    // which page
         size_t slot = i % PAGE_CAPACITY;        // position in that page
         return pages[page_num]->data[slot];
