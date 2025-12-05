@@ -452,6 +452,12 @@ std::string fetch_string(const Plan& plan, const StringIndex& str_id) {
         }
     }
     
+    // Edge case: Checks that data_idx is valid and wont lead to out-of-bounds access of offsets[].
+    if (data_idx >= num_non_null) {
+        // Return empty string
+        return std::string();
+    }
+    
     // Extract string
     // 0 if first string, else offset of previous string.
     uint16_t start = (data_idx == 0) ? 0 : offsets[data_idx - 1];
@@ -565,6 +571,62 @@ ColumnarTable materialized_to_columnar(const ColumnStore& results, const Plan& p
                         // Fetch actual string data using helper function in order to save it into the page.
                         std::string str = fetch_string(plan, str_id);
                         
+                        // Handle long strings (0xffff + 0xfffe)
+                        // Threshold: strings that can't fit with headers in a regular page.
+                        // -5 instead of -4 to be safe.
+                        if (str.size() > PAGE_SIZE - 5) {
+
+                            // Finish current page if it has any rows and create new page for long string.
+                            if (rows_in_page > 0) {
+                                break;
+                            }
+                            
+                            // Write long string across multiple pages in 0xffff/0xfffe format.
+                            // Reuse the already-allocated page for the first long string page.
+                            size_t offset = 0;
+                            size_t remaining = str.size();
+                            bool first_page = true;
+                            
+                            // Write pages until the entire string is written.
+                            while (remaining > 0) {
+                                // Reuse the pre-allocated page for the first chunk,
+                                // allocate new pages for subsequent chunks.
+                                Page* long_page;
+                                if (first_page) {
+                                    long_page = page;  // Reuse the page allocated at loop start
+                                } else {
+                                    long_page = column.new_page();
+                                }
+                                auto* long_page_data = reinterpret_cast<uint8_t*>(long_page->data);
+                                
+                                // Each page can hold PAGE_SIZE - 4 bytes (2 for marker, 2 for num_chars)
+                                size_t chunk_size = std::min(remaining, size_t(PAGE_SIZE - 4));
+                                
+                                // Assign markers to indicate page type.
+                                if (first_page) {
+                                    // First page: 0xffff marker
+                                    *reinterpret_cast<uint16_t*>(long_page_data) = 0xffff;
+                                    first_page = false;
+                                } else {
+                                    // Continuation pages: 0xfffe marker
+                                    *reinterpret_cast<uint16_t*>(long_page_data) = 0xfffe;
+                                }
+                                
+                                // Write num_chars and data
+                                *reinterpret_cast<uint16_t*>(long_page_data + 2) = static_cast<uint16_t>(chunk_size);
+                                std::memcpy(long_page_data + 4, str.data() + offset, chunk_size);
+                                
+                                offset += chunk_size;
+                                remaining -= chunk_size;
+                            }
+                            
+                            // Long string written, move to next row
+                            row_idx++;
+                            // Exit inner for loop, outer while will continue.
+                            break;
+                        }
+                        
+                        // Regular string handling (fits in normal page format)
                         // strings collected so far - num of null strings + 1 (current string)
                         size_t non_null_count = strings.size() - std::count(is_null.begin(), is_null.end(), true) + 1;
                         // Header (4) + offsets (non_null_count * 2) + string data so far + current string size + bitmap
@@ -589,6 +651,12 @@ ColumnarTable materialized_to_columnar(const ColumnStore& results, const Plan& p
                     // max(uint16_t) = 65535 = 2^16 - 1.
                     // row_count field in page header is uint16_t.
                     if (rows_in_page >= 65535) break;
+                }
+                
+                // The long string handling above ensures that rows_in_page == 0.
+                // Safe to continue to next row.
+                if (rows_in_page == 0) {
+                    continue;
                 }
                 
                 // reinterpret_cast: pointer -> pointer of another type.
