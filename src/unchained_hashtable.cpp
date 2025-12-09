@@ -1,23 +1,64 @@
+#include <unchained_hashtable.h>
 #include <cstdint>
+#include <cstdlib>
 // For _mm_crc32_u32 : Intel Intrinsic function translated to assembly instruction.
 // Normally calculates checksum for error detection. Here, repurposed for hashing because of it's great mixing properties.
 #include <x86intrin.h>
 
 namespace Contest {
 
+// Flag to ensure tags are initialized only once
+static bool tags_initialized = false;
+
 // Taken directly from paper.
 
-// Figure 6: Precalculated 4 bit Bloom filter tags
+// Figure 6: Precalculated 4 bit Bloom filter tags.
 // Declared as static (file scope) for encapsulation.
-// 1 << 11
+// 1 << 11 == 000000000001 << 11 == 100000000000 = 2^11 = 2048
 static uint16_t tags[1 << 11];
+
+// Initialize the tags array with 4-bit patterns
+// Call this once at program startup
+void initialize_tags() {
+    if (tags_initialized) return;  // Already initialized
+    
+    size_t idx = 0;
+    
+    // First, generate all 16-bit patterns with exactly 4 bits set.
+    // There are C(16,4) = 1820 such patterns
+    for (uint16_t pattern = 0; pattern < 0xFFFF && idx < 1820; ++pattern) {
+        // GCC builtin to count number of set bits.
+        if (__builtin_popcount(pattern) == 4) {
+            tags[idx++] = pattern;
+        }
+    }
+    
+    // Pad the remaining slots (1820 to 2048) with UNIFORMLY RANDOM 4-bit patterns
+    // Quote:
+    // Note that we pad this lookup table to 211 = 2048 entries with
+    // uniformly random sampled tags to be able to calculate an index with
+    // a single shift instruction. 
+    srand(0x12345678);
+    while (idx < (1 << 11)) {
+        uint16_t random_idx = rand() % 1820;
+        tags[idx++] = tags[random_idx];
+    }
+    
+    tags_initialized = true;
+}
+
+// Uses the default constructor (initializes Bloom filter tags)
+UnchainedHashtable::UnchainedHashtable() {
+    initialize_tags();
+}
+
 bool couldContain(uint16_t entry, uint64_t hash) {
     uint16_t slot = (static_cast<uint32_t>(hash)) >> (32 - 11); // shr
     uint16_t tag = tags[slot];                                  // mov
     return !(tag & ~entry);                                     // andn
 }
 
-// Figure 8: Hash functions using CRC32 instruction
+// Figure 8: Hash functions using CRC32 instruction.
 uint64_t hash32(uint32_t key, uint32_t seed) {
     uint64_t k = 0x8648DBDB;                                    // Mixing constant
     uint32_t crc = _mm_crc32_u32(seed, key);                    // crc32 intrinsic
