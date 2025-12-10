@@ -16,9 +16,14 @@ private:
     // tuple : (key, value)
     std::vector<std::pair<int32_t, size_t>> tuples;
     
+    uint64_t shift; // Used to reduce a hash to a directory slot
+    void produceMatches(int32_t key, uint64_t slot, uint64_t entry);
+    
 public:
     // Default constructor (initializes Bloom filter tags)
     UnchainedHashtable();
+    
+    void lookup(int32_t key, uint64_t hash);
 };
 
 // Free functions
