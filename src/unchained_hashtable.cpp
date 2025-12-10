@@ -76,19 +76,22 @@ uint64_t hash64(uint64_t key, uint32_t seed1, uint32_t seed2) {
 
 // Figure 4: Lookup procedure.
 // Both need to be member functions to access private members.
-void UnchainedHashtable::lookup(int32_t key, uint64_t hash) {
+// Slight changes to implement " produce ( cur ); "".
+std::vector<size_t> UnchainedHashtable::lookup(int32_t key, uint64_t hash) {
+    std::vector<size_t> matches;
     uint64_t slot = hash >> shift;                              // shr
     uint64_t entry = directory[slot];                           // mov
     if (!couldContain((uint16_t)entry, hash)) return;           // Fig. 6
-    produceMatches(key, slot, entry);
+    produceMatches(key, slot, entry, matches);
+    return matches;
 }
 
-void UnchainedHashtable::produceMatches(int32_t key, uint64_t slot, uint64_t entry) {
+void UnchainedHashtable::produceMatches(int32_t key, uint64_t slot, uint64_t entry, std::vector<size_t>& matches) {
     size_t start = (slot == 0) ? 0 : (directory[slot - 1] >> 16);
     size_t end = entry >> 16;
     for (size_t cur = start; cur < end; ++cur) {
         if (tuples[cur].first == key) {
-            // produce(tuples[cur]);
+            matches.push_back(tuples[cur].second);
         }
     }
 }
