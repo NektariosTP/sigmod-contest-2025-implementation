@@ -4,15 +4,16 @@
 
 Eftihis Drakakis - 1115202200042
 
-- Cuckoo
-- Hopscotch
+- Column Store
+- Unchained Hashtable
 - Unit Tests
 
 Nektarios Tsimpourakis Pavlakos - 1115202200196
 
-- Robin Hood
-- PDF
+- Late Materialization
+- Unchained Hashtable
 - Unit Tests
+- PDF
 
 # SIGMOD Contest 2025
 
