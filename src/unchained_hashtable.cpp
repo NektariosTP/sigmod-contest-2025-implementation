@@ -81,7 +81,7 @@ std::vector<size_t> UnchainedHashtable::lookup(int32_t key, uint64_t hash) {
     std::vector<size_t> matches;
     uint64_t slot = hash >> shift;                              // shr
     uint64_t entry = directory[slot];                           // mov
-    if (!couldContain((uint16_t)entry, hash)) return;           // Fig. 6
+    if (!couldContain((uint16_t)entry, hash)) return matches;   // Fig. 6
     produceMatches(key, slot, entry, matches);
     return matches;
 }
@@ -93,6 +93,90 @@ void UnchainedHashtable::produceMatches(int32_t key, uint64_t slot, uint64_t ent
         if (tuples[cur].first == key) {
             matches.push_back(tuples[cur].second);
         }
+    }
+}
+
+void UnchainedHashtable::build(const std::vector<std::pair<int32_t, size_t>>& input_tuples) {
+    // Initialize tags if not already done.
+    initialize_tags();
+    
+    // Calculate directory size and shift
+    // Quote:
+    // The hash table is assumed to have size 𝑚 = 2^⌈log₂(1.125n)⌉ where
+    // n is the number of tuples, which leads to a fill rate of n/m ≈ 65%.
+    // Just use 2^16 = 65536 slots for simplicity.
+    size_t directory_number_slots = 16;
+    size_t directory_size = 1ULL << directory_number_slots;
+
+    // Bits to shift to get slot index from hash.
+    shift = 64 - directory_number_slots;
+    
+    // Set size and initialize directory with 0's.
+    directory.assign(directory_size, 0);
+    
+    // Create vector to count tuples per directory entry.
+    // Quote:
+    // This is done by counting the number of tuples per directory entry...
+    std::vector<size_t> tuples_per_entry_count(directory_size, 0);
+    
+    // Count tuples per directory slot
+    for (const auto& tuple : input_tuples) {
+        // Compute index into directory.
+        uint64_t hash = hash32(tuple.first);
+        uint64_t slot = hash >> shift;
+        // Increment count for this slot
+        tuples_per_entry_count[slot]++;
+    }
+    
+    // Build prefix sum in directory.
+    // This gives us the end position for each entry's tuples.
+    // Quote:
+    // ...The counts in the directory are then post-processed with an exclusive prefix sum to determine the ranges in which tuples will be stored....
+    size_t sum = 0;
+    for (size_t i = 0; i < directory_size; ++i) {
+        sum += tuples_per_entry_count[i];
+        // Store pointer in upper 48 bits (shifted left by 16).
+        directory[i] = static_cast<uint64_t>(sum) << 16;
+    }
+    
+    // Initialize empty tuple storage.
+    tuples.assign(input_tuples.size(), {});
+    
+    // Place tuples in sorted order and build bloom filters.
+    // Quote:
+    // ...The ranges are then used to copy tuples to their corresponding location in the final storage.
+    std::vector<size_t> offset(directory_size, 0);
+    for (const auto& tuple : input_tuples) {
+        // Compute index into directory.
+        uint64_t hash = hash32(tuple.first);
+        uint64_t slot = hash >> shift;
+        
+        // Calculate write position for this tuple
+        // Pointer is in upper 48 bits of directory[slot] (shifted left by 16).
+        size_t start = (slot == 0) ? 0 : (directory[slot - 1] >> 16);
+        size_t position = start + offset[slot];
+        offset[slot]++;
+        
+        // Write tuple
+        tuples[position] = tuple;
+        
+        // Update bloom filter in directory entry (lower 16 bits).
+        // & with 0xFFFF to extract current bloom filter.
+        uint16_t bloom_filter = directory[slot] & 0xFFFF;
+        
+        // Extract tag from hash for bloom filter.
+        // Use upper 11 bits of hash for tag lookup.
+        // Using hash since _mm_crc32_u32 provides great bit mixing.
+        uint16_t tag_index = (static_cast<uint32_t>(hash)) >> (32 - 11);
+        // 4-bit tag.
+        uint16_t tag = tags[tag_index];
+        
+        // OR the tag into the bloom filter
+        uint16_t new_bloom_filter = bloom_filter | tag;
+        
+        // Update directory entry: keep pointer (upper 48), update bloom (lower 16)
+        // Firstly, zero out lower 16 bits and then OR with new_bloom_filter.
+        directory[slot] = (directory[slot] & 0xFFFFFFFFFFFF0000ULL) | new_bloom_filter;
     }
 }
 
