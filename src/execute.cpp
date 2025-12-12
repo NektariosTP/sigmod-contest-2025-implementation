@@ -4,11 +4,12 @@
 #include <robin_hood_hash_table.h>
 #include <hopscotch_hash_table.h>
 #include <cuckoo_hash_table.h>
+#include <structs.h>
 
 // Uncomment the desired hash table implementation
-// #define USE_STD_UNORDERED_MAP  
+#define USE_STD_UNORDERED_MAP  
 // #define USE_ROBIN_HOOD
-#define USE_HOPSCOTCH
+// #define USE_HOPSCOTCH
 // #define USE_CUCKOO
 
 
@@ -74,90 +75,6 @@ using HashTable = std::unordered_map<K, V>;
 
 namespace Contest {
 
-// ============================================================================
-// StringRowID: 64-bit structure to index strings in columnar storage
-// ============================================================================
-struct StringRowID {
-    // BIT LAYOUT:
-    // [63]    : Marker bit (1 = String, 0 = Int/Empty)
-    // [62]    : Null bit   (1 = Null, 0 = Valid Value)
-    // [54-61] : Table ID   (8 bits)
-    // [46-53] : Column ID  (8 bits)
-    // [16-45] : Page ID    (30 bits)
-    // [0-15]  : Offset     (16 bits)
-    uint64_t bits;
-
-    // Default constructor (Invalid ID)
-    StringRowID() : bits(0) {}
-
-    // Parameterized constructor
-    StringRowID(uint8_t table_id, uint8_t column_id, uint32_t page_id, uint16_t offset, bool is_null = false) : bits(0) {
-        bits |= (uint64_t(1) << 63); // Marker bit
-
-        if (is_null) {
-            bits |= (uint64_t(1) << 62); // Null bit
-        }
-
-        if (!is_null) {
-            bits |= (uint64_t(table_id) & 0xFF) << 54;
-            bits |= (uint64_t(column_id) & 0xFF) << 46;
-            bits |= (uint64_t(page_id) & 0x3FFFFFFF) << 16;
-            bits |= (uint64_t(offset) & 0xFFFF);
-        }
-    }
-
-    // Getters
-    bool isString() const { return (bits >> 63) & 1; }
-    bool isNull()   const { return (bits >> 62) & 1; }
-
-    uint8_t get_table_id()  const { return (bits >> 54) & 0xFF; };
-    uint8_t get_column_id() const { return (bits >> 46) & 0xFF; };
-    uint32_t get_page_id()  const { return (bits >> 16) & 0x3FFFFFFF; };
-    uint16_t get_offset()   const { return bits & 0xFFFF; };
-};
-
-// ============================================================================
-// value_t: Union type to hold either int32_t or StringRowID
-// ============================================================================
-struct value_t {
-    union {
-        int32_t      int_value;
-        StringRowID  str_index;
-    };
-
-    // Default constructor
-    value_t() { str_index.bits = 0; }
-
-    // Parameterized Constructors
-    value_t(int32_t val) {
-        // Cast to uint32_t to avoid sign extension issues.
-        // Cast to uint64_t to zero upper bits.
-        // Finally, assign to bits.
-        str_index.bits = static_cast<uint64_t>(static_cast<uint32_t>(val));
-    }
-
-    value_t(StringRowID idx) : str_index(idx) {};
-
-    // Accessors
-    bool is_string() const { return str_index.isString(); }
-    bool is_null() const   { return str_index.isNull(); }
-
-    // Users must check is_string() before calling the following methods.
-    int32_t as_int() const {
-        return int_value;
-    }
-
-    StringRowID as_string_id() const {
-        return str_index;
-    }
-
-    // Operator "==" overload
-    bool operator==(const value_t& other) const {
-        // Compare the bits using str_index.bits to cover both cases.
-        return str_index.bits == other.str_index.bits;
-    }
-};
-
 // Change ExecuteResult to use value_t instead of Data.
 using ExecuteResult = std::vector<std::vector<value_t>>;
 
@@ -165,6 +82,44 @@ ExecuteResult execute_impl(const Plan& plan, size_t node_idx);
 
 // ============================================================================
 // Hash Join Implementation
+// Combines two tables (ExecuteResult) based on matching values in a specified column.
+// Builds a hash table (ExecuteResult) from one table and finds matches (probes) from the other table.
+// No longer uses visit()
+// ============================================================================
+
+// ============================================================================
+// AI Example:
+// 
+// Input:
+//
+// Left table (employees):
+// Row 0: [dept_id=1, name="Alice"]
+// Row 1: [dept_id=2, name="Bob"]
+// Row 2: [dept_id=1, name="Carol"]
+// Right table (departments):
+// Row 0: [dept_id=1, dept_name="Sales"]
+// Row 1: [dept_id=3, dept_name="IT"]
+//
+// Join: left.dept_id = right.dept_id
+// Output columns: [0, 1, 3] (dept_id, name, dept_name)
+//
+// Hash table after building left:
+// 1 -> [0, 2]
+// 2 -> [1]
+//
+// Probe row 0 (dept_id=1):
+//   - Find in hash table: [0, 2]
+//   - Match with left row 0: [1, "Alice", "Sales"] -> results
+//   - Match with left row 2: [1, "Carol", "Sales"] -> results
+//
+// Probe row 1 (dept_id=3):
+//   - Find in hash table: nullptr (no match)
+//   - Skip
+//
+// results = [
+//   [value_t(1), value_t("Alice"), value_t("Sales")],
+//   [value_t(1), value_t("Carol"), value_t("Sales")]
+// ]
 // ============================================================================
 struct JoinAlgorithm {
     bool                                             build_left;
@@ -175,65 +130,87 @@ struct JoinAlgorithm {
     const std::vector<std::tuple<size_t, DataType>>& output_attrs;
 
     void run() {
+        // int32_t represents the join key value (id) and vector<size_t> represents row indices with that key.
         HashTable<int32_t, std::vector<size_t>> hash_table;
 
         // Build Phase.
         if (build_left) {
-            for (size_t i = 0; i < left.size(); ++i) {
-                int32_t key = left[i][left_col].as_int();
-                HASH_INSERT(hash_table, key, i);
+            // Iterate through all rows in the left table.
+            for (size_t idx = 0; idx < left.size(); ++idx) {
+                // Skip NULL keys (NULLs don't match anything, including other NULLs)
+                if (left[idx][left_col].is_null()) continue;
+                // Assume join keys are always INT32. - Taken from PDF.
+                int32_t key = left[idx][left_col].as_int();
+                // Insert using macro (key -> row index).
+                HASH_INSERT(hash_table, key, idx);
             }
             // Probe Phase.
-            for (size_t i = 0; i < right.size(); ++i) {
-                int32_t key = right[i][right_col].as_int();
+            // Iterate through all rows in the right table.
+            for (size_t idx = 0; idx < right.size(); ++idx) {
+                // Skip NULL keys (NULLs don't match anything, including other NULLs)
+                if (right[idx][right_col].is_null()) continue;
+                // Get probe key from the right table.
+                int32_t key = right[idx][right_col].as_int();
 
+                // Look up matching rows in the hash table using macro.
                 if (auto* vec = HASH_FIND(hash_table, key)) {
-                    // Found matching rows
+                    // For each matching left row index.
                     for (auto left_idx : *vec) {
                         auto& left_record = left[left_idx];
-                        auto& right_record = right[i];
+                        auto& right_record = right[idx];
+
+                        // Construct empty output record with space for all the output columns.
                         std::vector<value_t> new_record;
+                        // reserve increases the capacity of the vector to avoid multiple allocations.
                         new_record.reserve(output_attrs.size());
                         
                         // Build output record by selecting columns
+                        // No duplicate column for keys since output_attrs defines which columns to include. Defined in plan.h, not by us.
                         for (auto [col_idx, _] : output_attrs) {
+                            // [ 0, left_record.size() ) -> left table
                             if (col_idx < left_record.size()) {
                                 // Column from left table
                                 new_record.emplace_back(left_record[col_idx]);
-                            } else {
+                            }
+                            // [ left_record.size(), ... ) -> right table
+                            else {
                                 // Column from right table
+                                // Subtract left_record.size() to erase the offset caused by the left table emplacements.
                                 new_record.emplace_back(right_record[col_idx - left_record.size()]);
                             }
                         }
+                        // std::move instead of copying.
+                        // "results" simply copies the pointer from the vector "new_record".
                         results.emplace_back(std::move(new_record));
                     }
                 }
             }
         } else {
+        // No comments needed, same as above but swapped sides.
             // Build Phase.
             for (size_t i = 0; i < right.size(); ++i) {
+                // Skip NULL keys
+                if (right[i][right_col].is_null()) continue;
                 int32_t key = right[i][right_col].as_int();
                 HASH_INSERT(hash_table, key, i);
             }
             // Probe Phase.
             for (size_t i = 0; i < left.size(); ++i) {
+                // Skip NULL keys
+                if (left[i][left_col].is_null()) continue;
                 int32_t key = left[i][left_col].as_int();
 
                 if (auto* vec = HASH_FIND(hash_table, key)) {
-                    // Found matching rows
                     for (auto right_idx : *vec) {
                         auto& left_record = left[i];
                         auto& right_record = right[right_idx];
                         std::vector<value_t> new_record;
                         new_record.reserve(output_attrs.size());
                         
-                        // Build output record by selecting columns
                         for (auto [col_idx, _] : output_attrs) {
                             if (col_idx < left_record.size()) {
-                                // Column from left table
                                 new_record.emplace_back(left_record[col_idx]);
                             } else {
-                                // Column from right table
                                 new_record.emplace_back(right_record[col_idx - left_record.size()]);
                             }
                         }
@@ -247,25 +224,32 @@ struct JoinAlgorithm {
 
 // ============================================================================
 // Execute Hash Join
+// Sets up and runs the hash join algorithm.
+// Deletions were necessary to switch to value_t (unified representation), mostly having to do with data type info.
 // ============================================================================
-ExecuteResult execute_hash_join(const Plan&          plan,
-    const JoinNode&                                  join,
-    const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
-    auto                           left_idx    = join.left;
-    auto                           right_idx   = join.right;
-    auto&                          left_node   = plan.nodes[left_idx];
-    auto&                          right_node  = plan.nodes[right_idx];
-    auto                           left        = execute_impl(plan, left_idx);
-    auto                           right       = execute_impl(plan, right_idx);
+ExecuteResult execute_hash_join(const Plan& plan, const JoinNode& join, const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
+    // Extract left and right indices.
+    auto left_idx   = join.left;
+    auto right_idx  = join.right;
+
+    // Execute left and right nodes recursively.
+    // Each child node could be a ScanNode or another JoinNode.
+    auto left  = execute_impl(plan, left_idx);
+    auto right = execute_impl(plan, right_idx);
+
+    // Prepare empty results container.
     ExecuteResult results;
 
-    JoinAlgorithm join_algorithm{.build_left = join.build_left,
-        .left                                = left,
-        .right                               = right,
-        .results                             = results,
-        .left_col                            = join.left_attr,
-        .right_col                           = join.right_attr,
-        .output_attrs                        = output_attrs};
+    // Initialize the JoinAlgorithm struct and run the join.
+    JoinAlgorithm join_algorithm{
+        .build_left = join.build_left,
+        .left         = left,
+        .right        = right,
+        .results      = results,
+        // left_col and right_col symbolize which columns contain the join keys !!! (SOS)
+        .left_col     = join.left_attr,
+        .right_col    = join.right_attr,
+        .output_attrs = output_attrs};
     join_algorithm.run();
 
     return results;
@@ -280,62 +264,78 @@ inline bool get_bitmap(const uint8_t* bitmap, size_t idx) {
     return bitmap[byte_idx] & (1u << bit);
 }
 
+inline void set_bitmap(uint8_t* bitmap, size_t idx) {
+    auto byte_idx = idx / 8;      // Which byte contains this bit
+    auto bit = idx % 8;           // Which bit within that byte
+    bitmap[byte_idx] |= (1u << bit);
+}
+
 // ============================================================================
 // Execute Scan Implementation
+// Reads data from a ColumnarTable based on the ScanNode and outputs an ExecuteResult.
+// No longer uses copy_scan() from build_table.cpp, BUT CODE AND BIT LAYOUTS WERE STOLEN FROM IT !!!
 // ============================================================================
 ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::vector<std::tuple<size_t, DataType>>& output_attrs) {
     auto table_id = scan.base_table_id;
     auto& input = plan.inputs[table_id];
     
     // Pre-allocate the result matrix.
+    // All rows and only the requested output columns.
     ExecuteResult results(input.num_rows, std::vector<value_t>(output_attrs.size()));
     
-    // Process each requested output column
-    for (size_t col_out_idx = 0; col_out_idx < output_attrs.size(); ++col_out_idx) {
-        // col_idx: the index in the original table.
-        // type: DataType (INT32 or VARCHAR).
-        const auto& [col_idx, type] = output_attrs[col_out_idx];
+    // Process each requested output column.
+    for (size_t output_col_idx = 0; output_col_idx < output_attrs.size(); ++output_col_idx) {
+        // col_idx: column ID's in the input table. (Which column to read from)
+        // type: DataType::INT32 or DataType::VARCHAR.
+        const auto& [col_idx, type] = output_attrs[output_col_idx];
         
-        // Get the actual column from the input table.
+        // Get the actual column specified by col_idx.
         const auto& column = input.columns[col_idx];
         
         // Global row index across pages.
         size_t row_idx = 0;
         
         // Iterate through all pages in this column.
-        // Remember: columnar storage splits data into 8KB pages.
+        // Columnar storage splits data into 8KB pages.
         for (size_t page_idx = 0; page_idx < column.pages.size(); ++page_idx) {
+            // Pointer to the START of the page data.
             auto* page_data = column.pages[page_idx]->data;
             
             // Handle INT32 columns
             if (type == DataType::INT32) {
+                // Taken directly from build_table.cpp !!!
                 // INT32 Page Format:
-                // Bytes 0-1:   num_rows (uint16_t) - how many rows (records) in this page
-                // Bytes 2-3:   padding
-                // Bytes 4+:    actual int32_t values (only non-NULL ones)
-                // Last bytes:  bitmap indicating which rows are NULL
+                // Bytes 0-1:  num_rows (uint16_t) - how many rows (records) in this page
+                // Bytes 2-3:  padding
+                // Bytes 4+:   actual int32_t values (only non-NULL ones)
+                // Last bytes: bitmap indicating which rows are NULL
                 
-                // Read num_rows from page header (first 2 bytes)
+                // reinterpret_cast: converts the pointer to any other type of pointer.
+
+                // Read how many rows are in this page.
+                // page_data = uint8_t* | cast -> uint16_t* | * -> dereference to read | auto -> uint16_t
                 auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
                 
                 // Get pointer to the int32 data (starts at byte 4)
+                // page_data + 4 -> pointer points to byte 4 | cast -> int32_t* | auto* -> int32_t*
                 auto* data_begin = reinterpret_cast<int32_t*>(page_data + 4);
                 
                 // Get pointer to the NULL bitmap (at end of page)
+                // (num_rows + 7) / 8 bytes needed to store num_rows bits. +7 for rounding up.
+                // page_data + PAGE_SIZE (8192) - bitmap_size
                 auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
                 
                 // Iterate through rows in this page
                 uint16_t data_idx = 0;
-
                 for (uint16_t i = 0; i < num_rows; ++i) {
                     // Check if this row is NOT NULL using bitmap
                     if (get_bitmap(bitmap, i)) {
-                        // Non-NULL: Read the value and create value_t
-                        results[row_idx++][col_out_idx] = value_t(data_begin[data_idx++]);
+                        // Non-NULL: Read the value, create value_t and store it.
+                        results[row_idx++][output_col_idx] = value_t(data_begin[data_idx++]);
                     } else {
                         // NULL: Need to handle NULL int32 values
-                        StringRowID null_marker(0, 0, 0, 0, true);
-                        results[row_idx++][col_out_idx] = value_t(null_marker);
+                        StringIndex null_row(0, 0, 0, 0, true);
+                        results[row_idx++][output_col_idx] = value_t(null_row);
                     }
                 }
             }
@@ -345,17 +345,20 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
                 auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
                 
                 if (num_rows == 0xffff) {
-                    // Type 1: Long string start (0xffff)
+                    // Taken directly from build_table.cpp !!!
+                    // Type 2: Long string start (0xffff)
                     // Bytes 0-1:   0xffff marker
                     // Bytes 2-3:   num_chars in THIS page
                     // Bytes 4+:    string data
                     // May be followed by continuation pages (0xfffe)
 
-                    StringRowID row_id(table_id, col_idx, page_idx, 0, false);
-                    results[row_idx++][col_out_idx] = value_t(row_id);
+                    // Create StringIndex pointing to the start of the page.
+                    StringIndex row_id(table_id, col_idx, page_idx, 0, false);
+                    results[row_idx++][output_col_idx] = value_t(row_id);
                 }
                 else if (num_rows == 0xfffe) {
-                    // Type 2: Long string continuation (0xfffe)
+                    // Taken directly from build_table.cpp !!!
+                    // Type 3: Long string continuation (0xfffe)
                     // Bytes 0-1:   0xfffe marker
                     // Bytes 2-3:   num_chars in this page
                     // Bytes 4+:    more string data
@@ -364,6 +367,7 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
                     continue;
                 }
                 else {
+                    // Taken directly from build_table.cpp !!!
                     // Type 1: Regular page (num_rows < 0xfffe)
                     // Bytes 0-1:   num_rows (uint16_t)
                     // Bytes 2-3:   num_non_null (uint16_t)
@@ -384,14 +388,14 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
                     for (uint16_t i = 0; i < num_rows; ++i) {
                         // Check bitmap
                         if (get_bitmap(bitmap, i)) {
-                            // Non-NULL string: Create StringRowID
-                            StringRowID row_id(table_id, col_idx, page_idx, i, false);
-                            results[row_idx++][col_out_idx] = value_t(row_id);
+                            // Non-NULL string: Create StringIndex
+                            StringIndex row_id(table_id, col_idx, page_idx, i, false);
+                            results[row_idx++][output_col_idx] = value_t(row_id);
                             data_idx++;
                         } else {
-                            // NULL string: Mark as NULL in StringRowID
-                            StringRowID row_id(table_id, col_idx, page_idx, i, true);
-                            results[row_idx++][col_out_idx] = value_t(row_id);
+                            // NULL string: Mark as NULL in StringIndex
+                            StringIndex row_id(table_id, col_idx, page_idx, i, true);
+                            results[row_idx++][output_col_idx] = value_t(row_id);
                         }
                     }
                 }
@@ -404,12 +408,16 @@ ExecuteResult execute_scan(const Plan& plan, const ScanNode& scan, const std::ve
 }
 
 // ============================================================================
-// Helper: Fetch actual string from StringRowID
+// Helper: Fetch actual string from StringIndex
 // ============================================================================
-std::string fetch_string(const Plan& plan, const StringRowID& str_id) {
+std::string fetch_string(const Plan& plan, const StringIndex& str_id) {
+    // Use getters from StringIndex to extract components.
+    // Reference the correct table and column
     const auto& table = plan.inputs[str_id.get_table_id()];
     const auto& column = table.columns[str_id.get_column_id()];
+    // Pointer to the correct page since pointer arithmetic is needed.
     auto* page_data = column.pages[str_id.get_page_id()]->data;
+    // basic int value.
     auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
     
     // Handle long strings (0xffff + 0xfffe)
@@ -421,37 +429,53 @@ std::string fetch_string(const Plan& plan, const StringRowID& str_id) {
         auto* first_page = column.pages[current_page_idx]->data;
         auto num_chars = *reinterpret_cast<uint16_t*>(first_page + 2);
         auto* data_begin = reinterpret_cast<char*>(first_page + 4);
+        // Append the data from the first page.
         result.append(data_begin, num_chars);
         current_page_idx++;
         
         // Read continuation pages (0xfffe)
         while (current_page_idx < column.pages.size()) {
             auto* cont_page = column.pages[current_page_idx]->data;
-            auto marker = *reinterpret_cast<uint16_t*>(cont_page);
-            if (marker != 0xfffe) break;
+            auto num_rows = *reinterpret_cast<uint16_t*>(cont_page);
+            // Break if not a continuation page
+            if (num_rows != 0xfffe) break;
             
             num_chars = *reinterpret_cast<uint16_t*>(cont_page + 2);
             data_begin = reinterpret_cast<char*>(cont_page + 4);
+            // Append the data from the continuation page.
             result.append(data_begin, num_chars);
             current_page_idx++;
         }
+        
+        // Return the concatenated string from all pages.
         return result;
     }
     
     // Handle regular strings
+    // Get position within the page.
     uint16_t position = str_id.get_offset();
+    
+    // Read page layout.
     auto num_non_null = *reinterpret_cast<uint16_t*>(page_data + 2);
     auto* offsets = reinterpret_cast<uint16_t*>(page_data + 4);
     auto* data_begin = reinterpret_cast<char*>(page_data + 4 + num_non_null * 2);
-    
-    // Count non-null values before this position
     auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
+    // Count non-null values before this position to find correct offset.
     uint16_t data_idx = 0;
     for (uint16_t i = 0; i < position; ++i) {
-        if (get_bitmap(bitmap, i)) data_idx++;
+        if (get_bitmap(bitmap, i)) {
+            data_idx++;
+        }
+    }
+    
+    // Edge case: Checks that data_idx is valid and wont lead to out-of-bounds access of offsets[].
+    if (data_idx >= num_non_null) {
+        // Return empty string
+        return std::string();
     }
     
     // Extract string
+    // 0 if first string, else offset of previous string.
     uint16_t start = (data_idx == 0) ? 0 : offsets[data_idx - 1];
     uint16_t end = offsets[data_idx];
     return std::string(data_begin + start, data_begin + end);
@@ -460,25 +484,38 @@ std::string fetch_string(const Plan& plan, const StringRowID& str_id) {
 // ============================================================================
 // Materialize ExecuteResult to ColumnarTable
 // ============================================================================
-ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& plan, const std::vector<DataType>& types) {
+ColumnarTable materialized_to_columnar(const ExecuteResult& results, const Plan& plan, const std::vector<DataType>& types) {
+    // Initialize output ColumnarTable.
     ColumnarTable output;
     output.num_rows = results.size();
     
     // For each column in the output
     for (size_t col_idx = 0; col_idx < types.size(); ++col_idx) {
+        // Create empty Column with the given data type.
         Column column(types[col_idx]);
         
+        // Handle INT32 columns.
         if (types[col_idx] == DataType::INT32) {
             // Write INT32 column pages
+            
+            // Global row index across pages.
             size_t row_idx = 0;
             
+            // Loop until all rows are processed.
             while (row_idx < results.size()) {
+                // Function new_page is from struct Column in plan.h.
                 Page* page = column.new_page();
+                // Get pointer to page data.
                 auto* page_data = reinterpret_cast<uint8_t*>(page->data);
                 
                 // Calculate how many rows fit in this page
                 // Page layout: [num_rows(2)] [padding(2)] [data...] [bitmap at end]
+                // PAGE_SIZE - 4 bytes for header (num_rows + padding)
+                // Each row needs 4 bytes ( sizeof(int32_t) ) + 1 bit ( 1.0/8 bytes ).
                 size_t max_rows_per_page = (PAGE_SIZE - 4) / (sizeof(int32_t) + 1.0/8);
+                // Maximum capacity vs remaining rows to process.
+                // or
+                // Full page or partial page.
                 size_t rows_in_page = std::min(max_rows_per_page, results.size() - row_idx);
                 
                 // Write header
@@ -486,32 +523,42 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                 
                 // Prepare data and bitmap
                 auto* data_begin = reinterpret_cast<int32_t*>(page_data + 4);
+                // This equation has already been explained above.
                 auto* bitmap = page_data + PAGE_SIZE - ((rows_in_page + 7) / 8);
+                // Initialize the (rows_in_page + 7) / 8 bytes pointed by bitmap to 0.
                 std::memset(bitmap, 0, (rows_in_page + 7) / 8);
                 
+                // Iterate through the determined number of rows for this page.
                 uint16_t data_idx = 0;
                 for (size_t i = 0; i < rows_in_page; ++i) {
+                    // Get the value from results in ExecuteResult format.
                     const auto& val = results[row_idx + i][col_idx];
                     
                     if (!val.is_null()) {
-                        // Non-NULL value
+                        // Write non-NULL value as int.
                         data_begin[data_idx++] = val.as_int();
                         // Set bit in bitmap
-                        size_t byte_idx = i / 8;
-                        size_t bit = i % 8;
-                        bitmap[byte_idx] |= (1u << bit);
+                        set_bitmap(bitmap, i);
                     }
+                    // Null values are ignored.
                 }
                 
+                // Move to next set of rows.
                 row_idx += rows_in_page;
             }
         }
+        // Handle VARCHAR columns.
         else if (types[col_idx] == DataType::VARCHAR) {
             // Write VARCHAR column pages
+
+            // Global row index across pages.
             size_t row_idx = 0;
             
+            // Loop until all rows are processed.
             while (row_idx < results.size()) {
+                // Function new_page is from struct Column in plan.h.
                 Page* page = column.new_page();
+                // Get pointer to page data.
                 auto* page_data = reinterpret_cast<uint8_t*>(page->data);
                 
                 // Collect strings for this page
@@ -520,56 +567,138 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                 size_t total_string_bytes = 0;
                 size_t rows_in_page = 0;
                 
-                // Calculate how many rows fit
+                // Iterate through rows to fill this page.
+                // Starting from row_idx because previous pages have already processed earlier rows.
+                // INT32 is different because we can calculate max_rows_per_page.
                 for (size_t i = row_idx; i < results.size(); ++i) {
+                    // Get the value from results in ExecuteResult format.
                     const auto& val = results[i][col_idx];
                     
+                    // Check for NULL string
                     if (val.is_null()) {
                         is_null.push_back(true);
                         strings.push_back("");
-                    } else {
-                        StringRowID str_id = val.as_string_id();
+                    }
+                    // Non-NULL string
+                    else {
+                        StringIndex str_id = val.as_string_id();
+                        // Fetch actual string data using helper function in order to save it into the page.
                         std::string str = fetch_string(plan, str_id);
                         
-                        // Check if string fits (need space for: offsets + data + bitmap)
+                        // Handle long strings (0xffff + 0xfffe)
+                        // Threshold: strings that can't fit with headers in a regular page.
+                        // -5 instead of -4 to be safe.
+                        if (str.size() > PAGE_SIZE - 5) {
+
+                            // Finish current page if it has any rows and create new page for long string.
+                            if (rows_in_page > 0) {
+                                break;
+                            }
+                            
+                            // Write long string across multiple pages in 0xffff/0xfffe format.
+                            // Reuse the already-allocated page for the first long string page.
+                            size_t offset = 0;
+                            size_t remaining = str.size();
+                            bool first_page = true;
+                            
+                            // Write pages until the entire string is written.
+                            while (remaining > 0) {
+                                // Reuse the pre-allocated page for the first chunk,
+                                // allocate new pages for subsequent chunks.
+                                Page* long_page;
+                                if (first_page) {
+                                    long_page = page;  // Reuse the page allocated at loop start
+                                } else {
+                                    long_page = column.new_page();
+                                }
+                                auto* long_page_data = reinterpret_cast<uint8_t*>(long_page->data);
+                                
+                                // Each page can hold PAGE_SIZE - 4 bytes (2 for marker, 2 for num_chars)
+                                size_t chunk_size = std::min(remaining, size_t(PAGE_SIZE - 4));
+                                
+                                // Assign markers to indicate page type.
+                                if (first_page) {
+                                    // First page: 0xffff marker
+                                    *reinterpret_cast<uint16_t*>(long_page_data) = 0xffff;
+                                    first_page = false;
+                                } else {
+                                    // Continuation pages: 0xfffe marker
+                                    *reinterpret_cast<uint16_t*>(long_page_data) = 0xfffe;
+                                }
+                                
+                                // Write num_chars and data
+                                *reinterpret_cast<uint16_t*>(long_page_data + 2) = static_cast<uint16_t>(chunk_size);
+                                std::memcpy(long_page_data + 4, str.data() + offset, chunk_size);
+                                
+                                offset += chunk_size;
+                                remaining -= chunk_size;
+                            }
+                            
+                            // Long string written, move to next row
+                            row_idx++;
+                            // Exit inner for loop, outer while will continue.
+                            break;
+                        }
+                        
+                        // Regular string handling (fits in normal page format)
+                        // strings collected so far - num of null strings + 1 (current string)
                         size_t non_null_count = strings.size() - std::count(is_null.begin(), is_null.end(), true) + 1;
+                        // Header (4) + offsets (non_null_count * 2) + string data so far + current string size + bitmap
                         size_t needed = 4 + non_null_count * 2 + total_string_bytes + str.size() + ((rows_in_page + 1 + 7) / 8);
                         
+                        // Check if adding this string would exceed page size.
                         if (needed > PAGE_SIZE) {
                             // Page full
                             break;
                         }
                         
+                        // If page size was not exceeded, add string to this page.
                         is_null.push_back(false);
                         total_string_bytes += str.size();
+                        // std::move to avoid copying string data.
                         strings.push_back(std::move(str));
                     }
                     
+                    // Successfully added this row's string.
                     rows_in_page++;
-                    if (rows_in_page >= 65535) break; // Max rows per page
+                    // Max rows per page.
+                    // max(uint16_t) = 65535 = 2^16 - 1.
+                    // row_count field in page header is uint16_t.
+                    if (rows_in_page >= 65535) break;
                 }
                 
-                // Write page header
+                // The long string handling above ensures that rows_in_page == 0.
+                // Safe to continue to next row.
+                if (rows_in_page == 0) {
+                    continue;
+                }
+                
+                // reinterpret_cast: pointer -> pointer of another type.
+                // static_cast: type -> another type.
+
+                // Write page header in the defined address at page_data.
                 *reinterpret_cast<uint16_t*>(page_data) = static_cast<uint16_t>(rows_in_page);
                 size_t non_null_count = rows_in_page - std::count(is_null.begin(), is_null.end(), true);
                 *reinterpret_cast<uint16_t*>(page_data + 2) = static_cast<uint16_t>(non_null_count);
                 
-                // Write offsets and data
+                // Prepare offsets, data region, and bitmap pointers.
                 auto* offsets = reinterpret_cast<uint16_t*>(page_data + 4);
                 auto* data_begin = reinterpret_cast<char*>(page_data + 4 + non_null_count * 2);
                 auto* bitmap = page_data + PAGE_SIZE - ((rows_in_page + 7) / 8);
                 std::memset(bitmap, 0, (rows_in_page + 7) / 8);
                 
+                // Write string data, offsets, and bitmap
                 char* current_data = data_begin;
                 uint16_t offset_idx = 0;
                 
                 for (size_t i = 0; i < rows_in_page; ++i) {
                     if (!is_null[i]) {
-                        // Copy string data
+                        // Copy the strings gathered earlier into the data region.
                         std::memcpy(current_data, strings[i].data(), strings[i].size());
                         current_data += strings[i].size();
                         
-                        // Write offset (cumulative position)
+                        // Write offset
+                        // offsets point to the END of each string.
                         offsets[offset_idx++] = static_cast<uint16_t>(current_data - data_begin);
                         
                         // Set bit in bitmap
@@ -579,16 +708,22 @@ ColumnarTable materialize_to_columnar(const ExecuteResult& results, const Plan& 
                     }
                 }
                 
+                // Move to next set of unprocessed rows.
                 row_idx += rows_in_page;
             }
         }
-        
+        // Add the filled column to the output table.
         output.columns.push_back(std::move(column));
     }
     
+    // Finally, return the constructed ColumnarTable.
     return output;
 }
 
+// ============================================================================
+// Unchanged execute_impl Function
+// Recursively executes the plan starting from the given node index.
+// ============================================================================
 ExecuteResult execute_impl(const Plan& plan, size_t node_idx) {
     auto& node = plan.nodes[node_idx];
     return std::visit(
@@ -603,14 +738,24 @@ ExecuteResult execute_impl(const Plan& plan, size_t node_idx) {
         node.data);
 }
 
+// ============================================================================
+// execute Function
+// Removed usage of Table::to_columnar(), which relied on Data instead of value_t.
+// Replaced it with custom materialized_to_columnar() function.
+// ============================================================================
 ColumnarTable execute(const Plan& plan, [[maybe_unused]] void* context) {
     namespace views = ranges::views;
+    
+    // 1. Execute the query plan starting from root.
     auto ret        = execute_impl(plan, plan.root);
+
+    // 2. Extract output column types.
     auto ret_types  = plan.nodes[plan.root].output_attrs
                    | views::transform([](const auto& v) { return std::get<1>(v); })
                    | ranges::to<std::vector<DataType>>();
     
-    return materialize_to_columnar(ret, plan, ret_types);
+    // 3. Materialize ExecuteResult back to ColumnarTable.
+    return materialized_to_columnar(ret, plan, ret_types);
 }
 
 void* build_context() {
