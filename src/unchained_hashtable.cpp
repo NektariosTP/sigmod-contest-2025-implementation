@@ -1,6 +1,7 @@
 #include <unchained_hashtable.h>
 #include <cstdint>
 #include <cstdlib>
+#include <cmath>
 // For _mm_crc32_u32 : Intel Intrinsic function translated to assembly instruction.
 // Normally calculates checksum for error detection. Here, repurposed for hashing because of it's great mixing properties.
 #include <x86intrin.h>
@@ -104,8 +105,10 @@ void UnchainedHashtable::build(const std::vector<std::pair<int32_t, size_t>>& in
     // Quote:
     // The hash table is assumed to have size 𝑚 = 2^⌈log₂(1.125n)⌉ where
     // n is the number of tuples, which leads to a fill rate of n/m ≈ 65%.
-    // Just use 2^16 = 65536 slots for simplicity.
-    size_t directory_number_slots = 16;
+    size_t n = input_tuples.size();
+    size_t directory_number_slots = (n == 0) ? 1 : static_cast<size_t>(std::ceil(std::log2(1.125 * n)));
+    // Ensure at least 1 slot
+    if (directory_number_slots < 1) directory_number_slots = 1;
     size_t directory_size = 1ULL << directory_number_slots;
 
     // Bits to shift to get slot index from hash.
