@@ -1,0 +1,35 @@
+name: Project Tests
+
+on:
+    push:
+        branches: [ main ]
+    pull_request:
+        branches: [ main ]
+
+jobs:
+    all-tests:
+        runs-on:
+          group: k23a
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Configure CMake
+              run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DRH_TESTING=ON
+
+            - name: Build all test targets
+              run: cmake --build build --target cuckoo hopscotch column_store late_materialization robin_hood -j$(nproc)
+
+            - name: Run cuckoo tests
+              run: ./build/cuckoo
+
+            - name: Run robin hood tests
+              run: ./build/robin_hood
+
+            - name: Run hopscotch tests
+              run: ./build/hopscotch
+
+            - name: Run late materialization tests
+              run: ./build/late_materialization
+
+            - name: Run column_store tests
+              run: ./build/column_store
