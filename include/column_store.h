@@ -42,11 +42,16 @@ struct column_t {
     // - cannot be copied (enforces single ownership), but can be moved
     // so we don't need to write a destructor or move constructor/assignment because the compiler generates correct ones automatically
     std::vector<std::unique_ptr<PageBuffer>> pages;
-    
+
+    // Addition for zero-copy indexing:
+    // zero_copy being true means that the direct_data_ptr points to the start of INT32 data in the page. In total, direct_size elements.
+    bool zero_copy;
+    const int32_t* direct_data_ptr;
+
     // keep track of total elements
     size_t total_rows;
     
-    column_t() : total_rows(0) {}
+    column_t() : zero_copy(false), direct_data_ptr(nullptr), total_rows(0) {}
     
     size_t size() const { return total_rows; }
     bool empty() const { return total_rows == 0; }
@@ -61,18 +66,52 @@ struct column_t {
         total_rows++;
     }
     
+    // Additions for zero-copy indexing:
+    // Changed return type to value_t since a temporary value_t is created from direct_data_ptr and will be destroyed after return.
+    // Worth it since now: 0 copies during build phase and just 1 copy per get() for access.
+    // Check zero_copy flag first.
+
     // Get element at index i (mutable access)
-    value_t& get(size_t i) {
-        size_t page_num = i / PAGE_CAPACITY;    // which page
-        size_t slot = i % PAGE_CAPACITY;        // position in that page
-        return pages[page_num]->data[slot];
+    value_t get(size_t i) {
+        if (zero_copy) {
+            return value_t(direct_data_ptr[i]);
+        }
+        else {
+            size_t page_num = i / PAGE_CAPACITY;    // which page
+            size_t slot = i % PAGE_CAPACITY;        // position in that page
+            return pages[page_num]->data[slot];
+        }
     }
     
     // Get element at index i (read-only access from const column_t)
-    const value_t& get(size_t i) const {
-        size_t page_num = i / PAGE_CAPACITY;    // which page
-        size_t slot = i % PAGE_CAPACITY;        // position in that page
-        return pages[page_num]->data[slot];
+    const value_t get(size_t i) const {
+        if (zero_copy) {
+            return value_t(direct_data_ptr[i]);
+        }
+        else {
+            size_t page_num = i / PAGE_CAPACITY;    // which page
+            size_t slot = i % PAGE_CAPACITY;        // position in that page
+            return pages[page_num]->data[slot];
+        }
+    }
+
+    bool use_zero_copy(const Column& column, DataType type) {
+        // 1. type == DataType::INT32
+        if (type != DataType::INT32) return false;
+        
+        // 2. Single page only (multi-page not supported for zero-copy)
+        if (column.pages.size() != 1) return false;
+        
+        // 3. All rows in page are non-NULL (bitmap all 1s)
+        auto* page_bytes = reinterpret_cast<const uint8_t*>(column.pages[0]->data);
+        auto num_rows = *reinterpret_cast<const uint16_t*>(page_bytes);
+        auto* bitmap = page_bytes + PAGE_SIZE - ((num_rows + 7) / 8);
+
+        for (size_t i = 0; i < num_rows; ++i) {
+            if (bitmap[i/8] & (1u << (i % 8))) return false;
+        }
+        
+        return true;
     }
 };
 

@@ -387,7 +387,24 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
         // Get the actual column specified by col_idx.
         const auto& column = input.columns[col_idx];
         
-        // Iterate through all pages in this column.
+        // Zero-Copy Path:
+        // Before copying any data, we check whether we can use zero-copy indexing.
+        if (results[output_col_idx].use_zero_copy(column, type)) {
+            // Zero-copy path: set up direct pointer to page data
+            auto* page_data = reinterpret_cast<const uint8_t*>(column.pages[0]->data);
+            auto num_rows = *reinterpret_cast<const uint16_t*>(page_data);
+            auto* data_begin = reinterpret_cast<const int32_t*>(page_data + 4);
+            
+            // Configure column for zero-copy mode
+            results[output_col_idx].zero_copy = true;
+            results[output_col_idx].direct_data_ptr = data_begin;
+            results[output_col_idx].total_rows = num_rows;
+            
+            // Skip this page and move on to the next output column.
+            continue;
+        }
+        
+        // Copy path:
         // Columnar storage splits data into 8KB pages.
         for (size_t page_idx = 0; page_idx < column.pages.size(); ++page_idx) {
             // Pointer to the START of the page data.
