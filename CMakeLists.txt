@@ -88,7 +88,7 @@ endif()
 
 # Targets
 add_executable(run ${SIGMODPC_SRC} tests/read_sql.cpp)
-add_executable(unit_tests ${SIGMODPC_SRC} tests/unit_tests.cpp tests/late_materialization.cpp tests/robin_hood.cpp tests/cuckoo.cpp tests/hopscotch.cpp tests/column_store.cpp)
+add_executable(unit_tests ${SIGMODPC_SRC} tests/unit_tests.cpp tests/late_materialization.cpp tests/robin_hood.cpp tests/cuckoo.cpp tests/hopscotch.cpp tests/column_store.cpp tests/unchained_hashtable.cpp)
 add_executable(build_database tests/build_database.cpp)
 
 # For all executables

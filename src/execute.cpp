@@ -5,18 +5,25 @@
 #include <robin_hood_hash_table.h>
 #include <hopscotch_hash_table.h>
 #include <cuckoo_hash_table.h>
+#include <unchained_hashtable.h>
 
 // Uncomment the desired hash table implementation
-#define USE_STD_UNORDERED_MAP  
+// #define USE_STD_UNORDERED_MAP  
 // #define USE_ROBIN_HOOD
 // #define USE_HOPSCOTCH
 // #define USE_CUCKOO
+#define USE_UNCHAINED
 
 
 // ============================================================================
 // Hash Table Selection
 // ============================================================================
-#if defined(USE_ROBIN_HOOD)
+#if defined(USE_UNCHAINED)
+
+// Unchained Hashtable has unique interface.
+// No template alias used here.
+
+#elif defined(USE_ROBIN_HOOD)
 
 template<typename K, typename V>
 using HashTable = RobinHoodHashTable<K, V>;
@@ -41,7 +48,12 @@ using HashTable = std::unordered_map<K, V>;
 // ============================================================================
 // Insert/Find Macros
 // ============================================================================
-#if defined(USE_ROBIN_HOOD) || defined(USE_HOPSCOTCH) || defined(USE_CUCKOO)
+#if defined(USE_UNCHAINED)
+
+// Unchained Hashtable has unique interface.
+// Handled separately in the JoinAlgorithm::run() method
+
+#elif defined(USE_ROBIN_HOOD) || defined(USE_HOPSCOTCH) || defined(USE_CUCKOO)
 
 // Custom hash tables use pointer-based interface
 #define HASH_INSERT(ht, key, value) do { \
@@ -128,12 +140,107 @@ struct JoinAlgorithm {
     size_t                                           num_left_cols;
 
     void run() {
-        // int32_t represents the join key value (id) and vector<size_t> represents row indices with that key.
-        HashTable<int32_t, std::vector<size_t>> hash_table;
-
         // Get row counts from column store (use first column's size)
         size_t left_rows = left.empty() ? 0 : left[0].size();
         size_t right_rows = right.empty() ? 0 : right[0].size();
+        
+        // Rule: Joins are asymmetric
+        // exploit this asymmetry by building a hash table on the smaller side
+        // and probing it using the larger side.
+        bool should_build_left = (left_rows <= right_rows);
+
+#if defined(USE_UNCHAINED)
+        // UNCHAINED HASHTABLE
+        UnchainedHashtable unchained_hashtable;
+        
+        // Build Phase
+        if (should_build_left) {
+            // Collect tuples from left table
+            std::vector<std::pair<int32_t, size_t>> build_tuples;
+            build_tuples.reserve(left_rows);
+            
+            // Taken directly from other hash table implementations.
+            for (size_t idx = 0; idx < left_rows; ++idx) {
+                if (left[left_col].get(idx).is_null()) continue;
+                int32_t key = left[left_col].get(idx).as_int();
+
+                // Instead of HASH_INSERT, directly build vector of (key, row_index) pairs.
+                build_tuples.emplace_back(key, idx);
+            }
+            
+            // Build the hashtable
+            unchained_hashtable.build(build_tuples);
+            
+            // Probe Phase
+            // Taken directly from other hash table implementations.
+            for (size_t idx = 0; idx < right_rows; ++idx) {
+                if (right[right_col].get(idx).is_null()) continue;
+                int32_t key = right[right_col].get(idx).as_int();
+
+                // Instead of HASH_FIND, compute hash and use unchained_hashtable.lookup().
+                uint64_t hash = hash32(key);
+                
+                // Lookup matching rows
+                auto matches = unchained_hashtable.lookup(key, hash);
+                
+                for (auto left_idx : matches) {
+                    // Build output record
+                    for (size_t out_col = 0; out_col < output_attrs.size(); ++out_col) {
+                        auto [col_idx, _] = output_attrs[out_col];
+                        if (col_idx < num_left_cols) {
+                            results[out_col].push_back(left[col_idx].get(left_idx));
+                        } else {
+                            results[out_col].push_back(right[col_idx - num_left_cols].get(idx));
+                        }
+                    }
+                }
+            }
+        } else {
+            // Build Phase.
+            std::vector<std::pair<int32_t, size_t>> build_tuples;
+            build_tuples.reserve(right_rows);
+            
+            // Taken directly from other hash table implementations.
+            for (size_t idx = 0; idx < right_rows; ++idx) {
+                if (right[right_col].get(idx).is_null()) continue;
+                int32_t key = right[right_col].get(idx).as_int();
+
+                // Instead of HASH_INSERT, directly build vector of (key, row_index) pairs.
+                build_tuples.emplace_back(key, idx);
+            }
+            
+            // Build the hashtable
+            unchained_hashtable.build(build_tuples);
+            
+            // Probe Phase.
+            // Taken directly from other hash table implementations.
+            for (size_t idx = 0; idx < left_rows; ++idx) {
+                if (left[left_col].get(idx).is_null()) continue;
+                int32_t key = left[left_col].get(idx).as_int();
+
+                // Instead of HASH_FIND, compute hash and use unchained_hashtable.lookup().
+                uint64_t hash = hash32(key);
+                
+                // Lookup matching rows
+                auto matches = unchained_hashtable.lookup(key, hash);
+                
+                for (auto right_idx : matches) {
+                    // Build output record
+                    for (size_t out_col = 0; out_col < output_attrs.size(); ++out_col) {
+                        auto [col_idx, _] = output_attrs[out_col];
+                        if (col_idx < num_left_cols) {
+                            results[out_col].push_back(left[col_idx].get(idx));
+                        } else {
+                            results[out_col].push_back(right[col_idx - num_left_cols].get(right_idx));
+                        }
+                    }
+                }
+            }
+        }
+#else
+        // OTHER HASH TABLES
+        // int32_t represents the join key value (id) and vector<size_t> represents row indices with that key.
+        HashTable<int32_t, std::vector<size_t>> hash_table;
 
         // Build Phase.
         if (build_left) {
@@ -206,6 +313,7 @@ struct JoinAlgorithm {
                 }
             }
         }
+#endif
     }
 };
 
