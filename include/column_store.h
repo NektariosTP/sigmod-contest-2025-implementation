@@ -44,7 +44,7 @@ struct column_t {
     std::vector<std::unique_ptr<PageBuffer>> pages;
 
     // Addition for zero-copy indexing:
-    // zero_copy being true means that the direct_data_ptr points to the start of INT32 data in the page. In total, direct_size elements.
+    // zero_copy being true means that the direct_data_ptr points to the start of INT32 data in the page.
     bool zero_copy;
     const int32_t* direct_data_ptr;
 
@@ -95,6 +95,7 @@ struct column_t {
         }
     }
 
+    // Function to determine wheter zero-copy indexing can be used for this column. Used in execute.cpp -> execute_scan().
     bool use_zero_copy(const Column& column, DataType type) {
         // 1. type == DataType::INT32
         if (type != DataType::INT32) return false;

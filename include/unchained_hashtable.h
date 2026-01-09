@@ -24,7 +24,7 @@ public:
     // Default constructor (initializes Bloom filter tags)
     UnchainedHashtable();
     
-    // Build the hashtable from input data
+    // Build the hashtable from input data (original implementation)
     void build(const std::vector<std::pair<int32_t, size_t>>& input_tuples);
     
     std::vector<size_t> lookup(int32_t key, uint64_t hash);
