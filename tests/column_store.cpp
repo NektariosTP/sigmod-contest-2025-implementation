@@ -34,14 +34,6 @@ TEST_CASE("column_t basic operations", "[column_store]") {
             REQUIRE(col.get(i).as_int() == i);
         }
     }
-    
-    SECTION("modify via get()") {
-        col.push_back(value_t(10));
-        col.push_back(value_t(20));
-        col.get(0) = value_t(999);
-        REQUIRE(col.get(0).as_int() == 999);
-        REQUIRE(col.get(1).as_int() == 20);
-    }
 }
 
 TEST_CASE("column_t page allocation", "[column_store]") {

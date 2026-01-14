@@ -14,6 +14,21 @@
 // #define USE_CUCKOO
 #define USE_UNCHAINED
 
+// Project Part 3: Parallel Build Configuration
+#if defined(USE_UNCHAINED)
+
+// Enable parallel build for unchained hashtable
+#define USE_PARALLEL_BUILD
+
+// Project 3:
+// Configuration constants
+// Note: Use PARALLEL_BUILD_NUM_THREADS=1 for single-threaded partitioning
+const size_t PARALLEL_BUILD_NUM_THREADS = 4;  // Number of threads for parallel build
+// Note: PARALLEL_BUILD_NUM_PARTITIONS must ALWAYS be a power of 2 !!
+const size_t PARALLEL_BUILD_NUM_PARTITIONS = 8;  // Number of partitions (2*threads)
+const size_t PARALLEL_BUILD_THRESHOLD = 10000;  // Minimum tuples to use parallel build
+
+#endif
 
 // ============================================================================
 // Hash Table Selection
@@ -169,19 +184,39 @@ struct JoinAlgorithm {
             }
             
             // Build the hashtable
+// Project 3: Use parallel build if enabled
+#if defined(USE_PARALLEL_BUILD)
+            // Use parallel build for large datasets when able to
+            if (build_tuples.size() >= PARALLEL_BUILD_THRESHOLD) {
+                unchained_hashtable.build_parallel(build_tuples, PARALLEL_BUILD_NUM_THREADS, PARALLEL_BUILD_NUM_PARTITIONS);
+            } else {
+                unchained_hashtable.build(build_tuples);
+            }
+#else
             unchained_hashtable.build(build_tuples);
+#endif
             
             // Probe Phase
             // Taken directly from other hash table implementations.
+            // Project 3: Use zero-copy mode using pointer direct_data_ptr if available.
+            bool use_zero_copy_right = false;
+            int32_t key_right;
+            if (right[right_col].zero_copy) {
+                use_zero_copy_right = true;
+            }
             for (size_t idx = 0; idx < right_rows; ++idx) {
-                if (right[right_col].get(idx).is_null()) continue;
-                int32_t key = right[right_col].get(idx).as_int();
+                if (use_zero_copy_right) {
+                    key_right = right[right_col].direct_data_ptr[idx];
+                } else {
+                    if (right[right_col].get(idx).is_null()) continue;
+                    key_right = right[right_col].get(idx).as_int();
+                }
 
                 // Instead of HASH_FIND, compute hash and use unchained_hashtable.lookup().
-                uint64_t hash = hash32(key);
+                uint64_t hash = hash32(key_right);
                 
                 // Lookup matching rows
-                auto matches = unchained_hashtable.lookup(key, hash);
+                auto matches = unchained_hashtable.lookup(key_right, hash);
                 
                 for (auto left_idx : matches) {
                     // Build output record
@@ -210,19 +245,39 @@ struct JoinAlgorithm {
             }
             
             // Build the hashtable
+// Project 3: Use parallel build if enabled
+#if defined(USE_PARALLEL_BUILD)
+            // Use parallel build for large datasets when able to
+            if (build_tuples.size() >= PARALLEL_BUILD_THRESHOLD) {
+                unchained_hashtable.build_parallel(build_tuples, PARALLEL_BUILD_NUM_THREADS, PARALLEL_BUILD_NUM_PARTITIONS);
+            } else {
+                unchained_hashtable.build(build_tuples);
+            }
+#else
             unchained_hashtable.build(build_tuples);
+#endif
             
             // Probe Phase.
             // Taken directly from other hash table implementations.
+            // Project 3: Use zero-copy mode using pointer direct_data_ptr if available.
+            bool use_zero_copy_left = false;
+            int32_t key_left;
+            if (left[left_col].zero_copy) {
+                use_zero_copy_left = true;
+            }
             for (size_t idx = 0; idx < left_rows; ++idx) {
-                if (left[left_col].get(idx).is_null()) continue;
-                int32_t key = left[left_col].get(idx).as_int();
+                if (use_zero_copy_left) {
+                    key_left = left[left_col].direct_data_ptr[idx];
+                } else {
+                    if (left[left_col].get(idx).is_null()) continue;
+                    key_left = left[left_col].get(idx).as_int();
+                }
 
                 // Instead of HASH_FIND, compute hash and use unchained_hashtable.lookup().
-                uint64_t hash = hash32(key);
+                uint64_t hash = hash32(key_left);
                 
                 // Lookup matching rows
-                auto matches = unchained_hashtable.lookup(key, hash);
+                auto matches = unchained_hashtable.lookup(key_left, hash);
                 
                 for (auto right_idx : matches) {
                     // Build output record
@@ -387,7 +442,7 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
         // Get the actual column specified by col_idx.
         const auto& column = input.columns[col_idx];
         
-        // Zero-Copy Path:
+        // Project 3: Zero-Copy Path:
         // Before copying any data, we check whether we can use zero-copy indexing.
         if (results[output_col_idx].use_zero_copy(column, type)) {
             // Zero-copy path: set up direct pointer to page data
