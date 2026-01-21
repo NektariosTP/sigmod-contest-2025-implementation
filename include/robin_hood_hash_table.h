@@ -5,6 +5,7 @@
 #include <utility>
 #include <cstddef>
 
+// Template used to enable generic behaviour and allow usage with any key-value type combination.
 template <typename K, typename V>
 class RobinHoodHashTable {
 private:
@@ -19,11 +20,12 @@ private:
     size_t entry_count = 0;
     double max_load_factor = 0.5;
 
-
     void insert(RobinHoodEntry entry_to_insert) {
         entry_to_insert.PSL = 0;
 
         // Find which bucket "key" should ideally be in.
+        // std::hash<K> is the default hash function for type K. {}: temporary instance of hasher
+        // (entry_to_insert.key) is the key to be hashed. -> size_t is the result.
         size_t index = std::hash<K>{}(entry_to_insert.key) % table.size();
 
         // Start scan from said bucket.
@@ -46,6 +48,7 @@ private:
             }
 
             // Continue scanning regardless of which key we are trying to insert at current point.
+            // Wrap around if needed using %.
             index = (index + 1) % table.size();
             entry_to_insert.PSL += 1;
         }
@@ -66,6 +69,7 @@ private:
 
                     // Overload of insert() is necessary to be used in case of rehashing so that it can accept a RobinHoodEntry as parameter.
                     // Deals with the fact that every entry is re-declared (inefficient).
+                    // std::move converts everything into an rvalue, so that no deep copy is performed. (lvalue: has actual memory address, rvalue: temporary object without memory address)
                     insert(std::move(entry_from_old_table));
                 }
             }
@@ -78,6 +82,7 @@ public:
         table.resize(initial_size);
     }
 
+    // This insert function is the one called externally and always leads to the private overloaded version.
     void insert(const K& key, V value) {
         check_rehash();
 

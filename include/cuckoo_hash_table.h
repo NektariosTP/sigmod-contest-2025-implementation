@@ -15,10 +15,12 @@ class CuckooHashTable {
         std::vector<CuckooEntry> table1;
         std::vector<CuckooEntry> table2;
 
+        // Different hash functions for each table to decrease chance of collisions.
         size_t hash1(const K& key) const {
             return std::hash<K>{}(key) % table1.size();
         }
 
+        // golden ratio based hash
         size_t hash2(const K& key) const {
             // XOR with a seed constant
             size_t h = std::hash<K>{}(key);
@@ -62,6 +64,7 @@ class CuckooHashTable {
 
             const size_t MAX_KICKS = 100; // Number of kicks before rehashing
 
+            // Loop requires empty slot to be found in order to terminate.
             for (size_t i = 0; i < MAX_KICKS; ++i) {
                 if (table_idx == 1) {
                     size_t idx = hash1(curr_key);
@@ -69,6 +72,7 @@ class CuckooHashTable {
                         table1[idx] = {curr_key, curr_value, true};
                         return;
                     } else {
+                        // We always swap
                         std::swap(curr_key, table1[idx].key);
                         std::swap(curr_value, table1[idx].value);
                         table_idx = 2;
@@ -79,12 +83,14 @@ class CuckooHashTable {
                         table2[idx] = {curr_key, curr_value, true};
                         return;
                     } else {
+                        // We always swap
                         std::swap(curr_key, table2[idx].key);
                         std::swap(curr_value, table2[idx].value);
                         table_idx = 1;
                     }
                 }
             }
+            // If program reaches this point, rehash is needed
             rehash();
             insert(curr_key, curr_value);
         }

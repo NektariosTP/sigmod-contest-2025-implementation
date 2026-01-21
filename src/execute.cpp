@@ -7,12 +7,12 @@
 #include <cuckoo_hash_table.h>
 #include <unchained_hashtable.h>
 
-// Uncomment the desired hash table implementation
+// Uncomment the desired hash table implementation preprocessor flag
 // #define USE_STD_UNORDERED_MAP  
-// #define USE_ROBIN_HOOD
+#define USE_ROBIN_HOOD
 // #define USE_HOPSCOTCH
 // #define USE_CUCKOO
-#define USE_UNCHAINED
+// #define USE_UNCHAINED
 
 
 // ============================================================================
@@ -23,6 +23,8 @@
 // Unchained Hashtable has unique interface.
 // No template alias used here.
 
+// For the rest, a template alias "HashTable" is defined
+// Thus whenever HashTable<K, V> is used, it is replaced by the corresponding hash table implementation.
 #elif defined(USE_ROBIN_HOOD)
 
 template<typename K, typename V>
@@ -53,9 +55,11 @@ using HashTable = std::unordered_map<K, V>;
 // Unchained Hashtable has unique interface.
 // Handled separately in the JoinAlgorithm::run() method
 
+// For the rest, macros are defined and whenever HASH_INSERT or HASH_FIND are used, they are replaced by the corresponding hash table operations.
 #elif defined(USE_ROBIN_HOOD) || defined(USE_HOPSCOTCH) || defined(USE_CUCKOO)
 
 // Custom hash tables use pointer-based interface
+// do { ... } while(0) ensures the macro behaves like a single statement.
 #define HASH_INSERT(ht, key, value) do { \
     if (auto* vec = (ht).find(key); vec == nullptr) { \
         (ht).insert(key, std::vector<size_t>{value}); \
@@ -69,6 +73,7 @@ using HashTable = std::unordered_map<K, V>;
 #else
 
 // Standard Library Hash Table
+// This already existed in the Initial commit !!!
 #define HASH_INSERT(ht, key, value) do { \
     if (auto itr = (ht).find(key); itr == (ht).end()) { \
         (ht).emplace(key, std::vector<size_t>{value}); \
@@ -77,6 +82,8 @@ using HashTable = std::unordered_map<K, V>;
     } \
 } while(0)
 
+// Immediately Invoked Function Expression (IIFE)
+// [&]: Captures ht and key by reference | -> std::vector<size_t>*: Returns pointer to vector | (): Is executed immediately 
 #define HASH_FIND(ht, key) \
     ([&]() -> std::vector<size_t>* { \
         auto itr = (ht).find(key); \
