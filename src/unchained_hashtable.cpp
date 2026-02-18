@@ -36,7 +36,7 @@ void initialize_tags() {
     
     // Pad the remaining slots (1820 to 2048) with UNIFORMLY RANDOM 4-bit patterns
     // Quote:
-    // Note that we pad this lookup table to 211 = 2048 entries with
+    // Note that we pad this lookup table to 1 << 11 = 2^11 = 2048 entries with
     // uniformly random sampled tags to be able to calculate an index with
     // a single shift instruction. 
     srand(0x12345678);
@@ -53,6 +53,7 @@ UnchainedHashtable::UnchainedHashtable() {
     initialize_tags();
 }
 
+// Figure 6: Filtering logic to check if hash value is likely present in the hash slot.
 bool couldContain(uint16_t entry, uint64_t hash) {
     uint16_t slot = (static_cast<uint32_t>(hash)) >> (32 - 11); // shr
     uint16_t tag = tags[slot];                                  // mov
@@ -175,6 +176,8 @@ void UnchainedHashtable::build(const std::vector<std::pair<int32_t, size_t>>& in
         uint16_t tag = tags[tag_index];
         
         // OR the tag into the bloom filter
+        // Helps with lookup by ensuring the all of tag_query's set bits must also be set in the entry's bloom filter for a match.
+        // Allows the existence of couldContain() function which can skip entire slots that cannot contain the key.
         uint16_t new_bloom_filter = bloom_filter | tag;
         
         // Update directory entry: keep pointer (upper 48), update bloom (lower 16)

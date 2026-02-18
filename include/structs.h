@@ -4,7 +4,7 @@ namespace Contest {
 
 // ============================================================================
 // StringIndex: 64-bit struct to index strings in columnar storage
-// Saves index instead of actual string data.
+// Saves index instead of actual string data (std::string) which is inefficient.
 // ============================================================================
 struct StringIndex {
     uint64_t bits;
@@ -57,6 +57,7 @@ struct StringIndex {
 // ============================================================================
 struct value_t {
     // union used to share memory for either int_value or str_index.
+    // Size of union is equal to the size of the largest member. (max 64 bits in this case)
     union {
         int32_t      int_value;
         StringIndex  str_index;
@@ -68,7 +69,8 @@ struct value_t {
     // Parameterized Constructors
     // Converting constructor for int32_t
     value_t(int32_t val) {
-        // Cast to uint32_t to avoid sign extension issues with negative values (turns signed to unsigned).
+        // Cast to uint32_t to avoid sign extension issues with negative values.
+        // ex. negative int32_t without static_cast<uint32_t> could destroy metadata of StringIndex upper bits. 
         // Cast to uint64_t to zero upper bits.
         // Finally, assign to bits.
         str_index.bits = static_cast<uint64_t>(static_cast<uint32_t>(val));

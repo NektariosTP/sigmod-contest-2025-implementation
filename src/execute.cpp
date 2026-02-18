@@ -274,6 +274,7 @@ struct JoinAlgorithm {
                     for (auto left_idx : *vec) {
                         // Build output record by appending to each column (column-store pattern)
                         for (size_t out_col = 0; out_col < output_attrs.size(); ++out_col) {
+                            // output_attrs contains the column IDs and types of the output columns which are ignored.
                             auto [col_idx, _] = output_attrs[out_col];
                             // [ 0, num_left_cols ) -> left table
                             if (col_idx < num_left_cols) {
@@ -383,12 +384,16 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
     auto& input = plan.inputs[table_id];
     
     // Pre-allocate the result with one column_t per output attribute.
+    // output_attrs: number of columns to output from the scan.
+    // ex. Table Employees has columns [0: dept_id, 1: name, 2: salary]
+    // ex cont. If output_attrs = [0, 2], we only want dept_id and salary in the result, meaning size = 2.
     ColumnStore results(output_attrs.size());
     
     // Process each requested output column.
     for (size_t output_col_idx = 0; output_col_idx < output_attrs.size(); ++output_col_idx) {
-        // col_idx: column ID's in the input table. (Which column to read from)
+        // col_idx: column ID's in the input table. (Which column to actually read from)
         // type: DataType::INT32 or DataType::VARCHAR.
+        // ex. output_attrs = [ (0, INT32), (1, VARCHAR) ] for dept_id and name columns.
         const auto& [col_idx, type] = output_attrs[output_col_idx];
         
         // Get the actual column specified by col_idx.
@@ -396,13 +401,15 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
         
         // Iterate through all pages in this column.
         // Columnar storage splits data into 8KB pages.
+        // pages.size() = number of pages in this column !!!
         for (size_t page_idx = 0; page_idx < column.pages.size(); ++page_idx) {
             // Pointer to the START of the page data.
+            // Declared in plan.h in struct Page
             auto* page_data = column.pages[page_idx]->data;
             
             // Handle INT32 columns
             if (type == DataType::INT32) {
-                // Taken directly from build_table.cpp !!!
+                // Taken directly from build_table.cpp !!! (check line 526 there)
                 // INT32 Page Format:
                 // Bytes 0-1:  num_rows (uint16_t) - how many rows (records) in this page
                 // Bytes 2-3:  padding
@@ -440,11 +447,11 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
             }
             // Handle VARCHAR columns
             else if (type == DataType::VARCHAR) {
-                // Read num_rows from page header (first 2 bytes).
+                // Read num_rows from page header (first 2 bytes from where page_data points).
                 auto num_rows = *reinterpret_cast<uint16_t*>(page_data);
                 
                 if (num_rows == 0xffff) {
-                    // Taken directly from build_table.cpp !!!
+                    // Taken directly from build_table.cpp !!! (check line 583 there)
                     // Type 2: Long string start (0xffff)
                     // Bytes 0-1:   0xffff marker
                     // Bytes 2-3:   num_chars in THIS page
@@ -456,7 +463,7 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
                     results[output_col_idx].push_back(value_t(row_id));
                 }
                 else if (num_rows == 0xfffe) {
-                    // Taken directly from build_table.cpp !!!
+                    // Taken directly from build_table.cpp !!! (check line 583 there)
                     // Type 3: Long string continuation (0xfffe)
                     // Bytes 0-1:   0xfffe marker
                     // Bytes 2-3:   num_chars in this page
@@ -466,7 +473,7 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
                     continue;
                 }
                 else {
-                    // Taken directly from build_table.cpp !!!
+                    // Taken directly from build_table.cpp !!! (check line 583 there)
                     // Type 1: Regular page (num_rows < 0xfffe)
                     // Bytes 0-1:   num_rows (uint16_t)
                     // Bytes 2-3:   num_non_null (uint16_t)
@@ -483,7 +490,13 @@ ColumnStore execute_scan(const Plan& plan, const ScanNode& scan, const std::vect
                     auto* bitmap = reinterpret_cast<uint8_t*>(page_data + PAGE_SIZE - (num_rows + 7) / 8);
                     
                     // Iterate through rows in this page
+
+                    // Comment (16/2/2026): data_idx is useless here.
+                    // It was used in build_table.cpp for offsets and extraction.
+                    // Copy Paste Mistake :P
+                    
                     uint16_t data_idx = 0;
+                    // i is offset within the page
                     for (uint16_t i = 0; i < num_rows; ++i) {
                         // Check bitmap
                         if (get_bitmap(bitmap, i)) {
@@ -855,7 +868,7 @@ ColumnarTable execute(const Plan& plan, [[maybe_unused]] void* context) {
                    | views::transform([](const auto& v) { return std::get<1>(v); })
                    | ranges::to<std::vector<DataType>>();
     
-    // 3. Materialize ExecuteResult back to ColumnarTable.
+    // 3. Materialize ColumnStore back to ColumnarTable.
     return materialized_to_columnar(ret, plan, ret_types);
 }
 

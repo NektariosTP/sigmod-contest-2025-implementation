@@ -37,7 +37,7 @@ struct PageBuffer {
 struct column_t {
     // use unique_ptr instead of raw pointers for easier memory management
     // unique_ptr:
-    // - owns the object it points to (only one unique_ptr can own an object)
+    // - owns the object it points to (only one unique_ptr can own an object), ensuring exclusive ownership. no two unique_ptr instances can manage the same object. 
     // - automatically deletes the object when the unique_ptr is destroyed
     // - cannot be copied (enforces single ownership), but can be moved
     // so we don't need to write a destructor or move constructor/assignment because the compiler generates correct ones automatically
@@ -77,6 +77,16 @@ struct column_t {
 };
 
 // we use column-store vector<column_t> instead of row-store vector<vector<value_t>>
+// Row-store:
+// rows[0] = [1, "Alice", 100]
+// rows[1] = [2, "Bob",   200]
+// rows[2] = [1, "Carol", 150]
+// vs
+// Column-store (Far more efficient since only columns[0] is needed for join):
+// columns[0] = [1, 2, 1]
+// columns[1] = ["Alice","Bob","Carol"]
+// columns[2] = [100, 200, 150]
+
 using ColumnStore = std::vector<column_t>;
 
 } // namespace Contest
